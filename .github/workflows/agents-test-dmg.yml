@@ -1,0 +1,80 @@
+name: Agents test DMG
+
+on:
+  push:
+    branches: [test/agents-dmg-codex-antigravity]
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: Build and verify the Agents test DMG
+    runs-on: macos-26
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Set up Xcode and XcodeGen
+        run: |
+          xcodebuild -version
+          brew install xcodegen
+          xcodegen generate --spec project-compact-player.yml --quiet
+
+      - name: Run Agents tests
+        run: swift test --no-parallel --filter 'AgentHooksTests|AgentHookScriptTests|AgentsFeatureTests|AgentsActivityTests'
+
+      - name: Build the universal app
+        run: |
+          xcodebuild -project OpenNotch.xcodeproj -scheme OpenNotch -configuration Release \
+            -destination 'generic/platform=macOS' -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            'ARCHS=arm64 x86_64' ONLY_ACTIVE_ARCH=NO OPENNOTCH_SOURCE= \
+            OPENNOTCH_COMMIT="${GITHUB_SHA:0:7}+agents-test" -quiet build
+          app="$RUNNER_TEMP/DerivedData/Build/Products/Release/ILoveNotch.app"
+          lipo "$app/Contents/MacOS/ILoveNotch" -verify_arch arm64 x86_64
+          codesign --verify --deep --strict "$app"
+
+      - name: Create and verify the disk image
+        run: |
+          app="$RUNNER_TEMP/DerivedData/Build/Products/Release/ILoveNotch.app"
+          staging="$RUNNER_TEMP/agents-dmg-contents"
+          mkdir -p "$staging" dist
+          ditto "$app" "$staging/ILoveNotch.app"
+          ln -s /Applications "$staging/Applications"
+          cd dist
+          hdiutil create -volname 'ILoveNotch Agents Test' -srcfolder "$staging" \
+            -fs HFS+ -format UDZO ILoveNotch-Agents-Test.dmg
+          hdiutil verify ILoveNotch-Agents-Test.dmg
+          shasum -a 256 ILoveNotch-Agents-Test.dmg > SHA256SUMS
+
+      - name: Mount and launch the packaged app
+        run: |
+          mount="$RUNNER_TEMP/agents-dmg-mounted"
+          mkdir -p "$mount" "$RUNNER_TEMP/installed"
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount" dist/ILoveNotch-Agents-Test.dmg
+          trap 'hdiutil detach "$mount" -quiet' EXIT
+          app="$RUNNER_TEMP/installed/ILoveNotch.app"
+          ditto "$mount/ILoveNotch.app" "$app"
+          test "$(readlink "$mount/Applications")" = /Applications
+          codesign --verify --deep --strict "$app"
+          open -gn "$app"
+          for attempt in {1..10}; do
+            pid="$(pgrep -x ILoveNotch || true)"
+            if [[ -n "$pid" ]]; then break; fi
+            sleep 1
+          done
+          test -n "$pid"
+          open -g -a "$app" 'ilovenotch://show?title=Agents%20test'
+          sleep 3
+          kill -0 "$pid"
+
+      - name: Upload the downloadable test build
+        uses: actions/upload-artifact@v4
+        with:
+          name: ILoveNotch-Agents-Test
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14

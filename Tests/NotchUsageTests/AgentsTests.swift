@@ -6,7 +6,7 @@ import Testing
 
 @testable import NotchUsage
 
-/// A throwaway home and support folder, with Claude Code's and Codex's settings folders in it.
+/// A throwaway home and support folder, with the selected tools installed.
 private struct Sandbox {
     let root = FileManager.default.temporaryDirectory.appending(path: "Agents-\(UUID().uuidString)")
     var home: URL { root.appending(path: "home") }
@@ -16,6 +16,10 @@ private struct Sandbox {
         for tool in tools {
             let folder = home.appending(path: tool.configPath).deletingLastPathComponent()
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        }
+        if tools.contains(.antigravity) {
+            try FileManager.default.createDirectory(
+                at: home.appending(path: ".gemini/antigravity"), withIntermediateDirectories: true)
         }
     }
 
@@ -105,6 +109,26 @@ struct AgentHooksTests {
         #expect(!FileManager.default.fileExists(atPath: sandbox.hooks.configFile(.codex).path))
     }
 
+    @Test func antigravityUsesNamedHooksAndKeepsOtherGroups() throws {
+        let sandbox = try Sandbox(tools: [.antigravity])
+        let hooks = sandbox.hooks
+        let other = ["example": ["Stop": [["command": "other-hook"]]]]
+        try sandbox.write(other, for: .antigravity)
+
+        try hooks.install(.antigravity)
+        try hooks.install(.antigravity)
+        #expect(hooks.isPresent(.antigravity) && hooks.isInstalled(.antigravity))
+        let settings = try sandbox.settings(for: .antigravity)
+        let group = try #require(settings[AgentHooks.scriptName] as? [String: [[String: Any]]])
+        #expect(Set(group.keys) == ["PreInvocation", "Stop"])
+        #expect(group["PreInvocation"]?.count == 1)
+        #expect((group["Stop"]?.first?["command"] as? String)?.hasSuffix("antigravity done") == true)
+
+        try hooks.uninstall(.antigravity)
+        #expect(!hooks.isInstalled(.antigravity))
+        #expect(NSDictionary(dictionary: try sandbox.settings(for: .antigravity)).isEqual(to: other))
+    }
+
     @Test func aToolThatIsntOnThisMacCantBeFound() throws {
         let sandbox = try Sandbox(tools: [.codex])
         #expect(!sandbox.hooks.isPresent(.claude) && sandbox.hooks.isPresent(.codex))
@@ -144,6 +168,28 @@ struct AgentHookScriptTests {
         try sandbox.runHook("claude", "waiting", input: prompt)
         #expect(!FileManager.default.fileExists(atPath: sandbox.hooks.states.path))
         try sandbox.runHook("claude", "waiting", input: "not json at all")
+    }
+
+    @Test func antigravityKeepsWorkingUntilBackgroundTasksAreIdle() throws {
+        let sandbox = try Sandbox(tools: [.antigravity])
+        try sandbox.hooks.install(.antigravity)
+        let input = #"""
+            {"conversationId":"agy-1","workspacePaths":["/work/site"],
+             "transcriptPath":"/Users/me/.gemini/antigravity/brain/agy-1/.system_generated/logs/transcript.jsonl",
+             "lastUserInput":"private prompt","fullyIdle":false}
+            """#
+        try sandbox.runHook("antigravity", "working", input: input, app: nil)
+        let working = try #require(sandbox.session("antigravity-agy-1"))
+        #expect(working.state == .working && working.project == "site" && working.app == "com.google.antigravity")
+        #expect(working.detail == nil && working.process == nil)
+
+        try sandbox.runHook("antigravity", "done", input: input, app: nil)
+        #expect(sandbox.session("antigravity-agy-1")?.state == .working)
+        try sandbox.runHook(
+            "antigravity", "done", input: input.replacingOccurrences(of: "false", with: "true"), app: nil)
+        #expect(sandbox.session("antigravity-agy-1")?.state == .done)
+        let state = try String(contentsOf: sandbox.hooks.states.appending(path: "antigravity-agy-1"), encoding: .utf8)
+        #expect(!state.contains("private prompt"))
     }
 }
 
@@ -204,12 +250,38 @@ struct AgentsFeatureTests {
         agents.phase = .stopped
     }
 
+    @Test func aConnectedCodexSessionAlreadyRunningAppearsBeforeItsFirstHookWrite() async throws {
+        let sandbox = try Sandbox(tools: [.codex])
+        try sandbox.hooks.install(.codex)
+        let folder = sandbox.hooks.codexHome.appending(path: "sessions/2024/01/01")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let timestamp = ISO8601DateFormatter().string(from: .now)
+        let rollout = """
+            {"timestamp":"\(timestamp)","type":"session_meta","payload":{"id":"t-9","cwd":"/work/api"}}
+            {"timestamp":"\(timestamp)","type":"event_msg","payload":{"type":"task_started","turn_id":"turn-1"}}
+            {"type":"response_item","payload":{"output":"\(String(repeating: "x", count: 140_000))"}}
+            """
+        try rollout.write(to: folder.appending(path: "rollout-test.jsonl"), atomically: true, encoding: .utf8)
+
+        let agents = AgentsFeature(hooks: sandbox.hooks, defaults: defaults)
+        agents.phase = .background
+        defer { agents.phase = .stopped }
+        #expect(await eventually { agents.sessions.first?.state == .working })
+        #expect(agents.events.first?.project == "api")
+
+        let input = #"{"session_id":"t-9","cwd":"/work/api","tool_name":"exec_command"}"#
+        try sandbox.runHook("codex", "waiting", input: input)
+        #expect(await eventually { agents.sessions.first?.state == .waiting })
+        #expect(agents.sessions.count == 1 && agents.events.first?.request == "use exec_command")
+    }
+
     @Test func theTabOffersToConnectThenListsSessions() throws {
         let sandbox = try Sandbox()
         let agents = AgentsFeature(hooks: sandbox.hooks, defaults: defaults)
         agents.phase = .foreground
         try render(agents.view, name: "agents-setup")
         agents.connect(.claude)
+        agents.connect(.codex)
         try sandbox.record("claude-a", "waiting", project: "/Users/me/Code/nook", process: getpid())
         try sandbox.record("claude-b", "working", project: "/Users/me/Code/api", process: getpid())
         try sandbox.record("codex-c", "done", project: "/Users/me/Code/site", process: getpid())

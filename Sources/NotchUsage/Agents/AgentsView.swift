@@ -38,7 +38,7 @@ struct AgentsView: View {
         } else if agents.events.isEmpty {
             FeatureUnavailableView(
                 symbol: "terminal", title: "No agents at work",
-                message: "What \(names(agents.connected)) does shows up here, newest first.")
+                message: "Activity from \(names(agents.connected)) will appear here.")
         } else {
             // Narrower than the default notch, rows drop the agent.
             GeometryReader { proxy in
@@ -54,15 +54,14 @@ struct AgentsView: View {
             FeatureUnavailableView(
                 symbol: "terminal", title: "Your coding agents, in the notch",
                 message: agents.available.isEmpty
-                    ? "Install Claude Code or Codex, then connect it here."
-                    : "The notch shows when an agent needs your approval or finishes, and takes you back to its "
-                        + "terminal. Connecting adds a hook to the tool's own settings.")
+                    ? "Install Claude Code, Codex, or Antigravity, then connect it here."
+                    : "See when a connected agent starts or finishes. Connecting adds hooks to the tool's settings.")
             HStack(spacing: 8) {
                 ForEach(agents.available) { tool in
-                    Button("Connect \(tool.name)") { agents.connect(tool) }
+                    Button("Connect \(tool.shortName)") { agents.connect(tool) }
                         .buttonStyle(.plain)
                         .themeFont(.body, .caption, weight: .semibold)
-                        .padding(.horizontal, 10)
+                        .padding(.horizontal, 7)
                         .padding(.vertical, 4)
                         .themePlatter(0.15, in: Capsule())
                 }
@@ -79,7 +78,7 @@ struct AgentsView: View {
     private func feed(now: Date, narrow: Bool) -> some View {
         let shown = agents.events.filter(shows)
         return VStack(spacing: 6) {
-            filterBar(now: now)
+            filterBar(now: now, narrow: narrow)
             if shown.isEmpty {
                 Text(look == .log ? "# nothing here" : filter == .needsYou ? "Nothing needs you" : "Nothing yet")
                     .themeFont(look == .log ? .mono : .body, .caption)
@@ -113,7 +112,7 @@ struct AgentsView: View {
 
     /// All and Needs you, then a filter per tool when more than one is connected; the date on the
     /// right, shorter or gone where it doesn't fit.
-    private func filterBar(now: Date) -> some View {
+    private func filterBar(now: Date, narrow: Bool) -> some View {
         let tools = AgentTool.allCases.filter(agents.connected.contains)
         let filters = [Filter.all, .needsYou] + (tools.count > 1 ? tools.map(Filter.tool) : [])
         let waiting = agents.events.count(where: agents.needsYou)
@@ -123,10 +122,10 @@ struct AgentsView: View {
                 Button {
                     filter = option
                 } label: {
-                    Text(label(option, waiting: waiting))
+                    Text(label(option, waiting: waiting, narrow: narrow))
                         .themeFont(look == .log ? .mono : .body, size: 11.5, weight: .semibold)
                         .themeSelectionInk(lit)
-                        .padding(.horizontal, 10)
+                        .padding(.horizontal, narrow ? 6 : 10)
                         .frame(height: 24)
                         .background {
                             if lit { SelectionMark(in: Capsule()) }
@@ -148,14 +147,14 @@ struct AgentsView: View {
         .frame(height: 26)
     }
 
-    private func label(_ filter: Filter, waiting: Int) -> String {
+    private func label(_ filter: Filter, waiting: Int, narrow: Bool) -> String {
         switch (filter, look) {
         case (.all, .log): "all"
         case (.all, _): "All"
         case (.needsYou, .log): "waiting:\(waiting)"
         case (.needsYou, _): waiting > 0 ? "Needs you · \(waiting)" : "Needs you"
         case (.tool(let tool), .log): tool.rawValue
-        case (.tool(let tool), _): tool.name
+        case (.tool(let tool), _): narrow ? tool.shortName : tool.name
         }
     }
 
@@ -472,7 +471,11 @@ private struct AgentsSettings: View {
 
     private func explanation(_ tool: AgentTool) -> String {
         guard agents.available.contains(tool) else { return "Not on this Mac." }
-        let adds = "Adds hooks to ~/\(tool.configPath); turning this off removes them."
-        return tool == .codex ? adds + " Codex asks you to trust them the next time it starts." : adds
+        return switch tool {
+        case .claude: "Tracks activity and approval requests through Claude Code hooks."
+        case .codex:
+            "Reads local turn status. For approval requests, review the hooks in Codex Settings › Hooks or /hooks."
+        case .antigravity: "Tracks starts and finishes from the Antigravity app, IDE, and CLI through hooks."
+        }
     }
 }

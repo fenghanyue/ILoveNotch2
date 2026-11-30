@@ -80,8 +80,8 @@ trial. If you're looking around, here's what ILoveNotch offers:
 - **Free and MIT licensed** to download here or with Homebrew; the
   [Mac App Store edition](https://apps.apple.com/app/id6815805975) is $1.99.
 - **0.0% CPU at rest**, measured with the notch closed ([Efficiency](#efficiency)).
-- **AI Usage** for 11 providers, and an **Agents** tab that tells you when Claude
-  Code or Codex is waiting for your approval (both in the GitHub build).
+- **AI Usage** for 11 providers, and an **Agents** tab for activity from Claude
+  Code, Codex, and Google Antigravity (both in the GitHub build).
 - The everyday things: now playing and every app's volume, a file shelf, your
   calendar and Reminders, notes, Shortcuts, timers, and your network speed.
 - **Ten themes** that restyle every tab, a **teleprompter** under the camera,
@@ -156,10 +156,9 @@ trial. If you're looking around, here's what ILoveNotch offers:
   Markdown, or a PowerPoint deck's speaker notes. Off until you turn it on.
 - **AI Usage.** How much of each AI coding plan you've used, as a card per tool,
   across 11 providers. [More below](#ai-usage).
-- **Agents.** A timeline of what Claude Code and Codex did. When one needs your
-  approval, the closed notch says so until you answer, and it tells you when
-  one finishes while you're in another app; one click takes you back to its
-  terminal. [More below](#agent-status).
+- **Agents.** A timeline for Claude Code, Codex, and Google Antigravity. The
+  closed notch shows approval requests from Claude Code and Codex and tells you
+  when an agent finishes in the background. [More below](#agent-status).
 - **System activities.** Volume, charging and battery, and Bluetooth accessory
   batteries show briefly in the notch, and it can stand in for the macOS volume
   display.
@@ -240,7 +239,7 @@ hover, clicks, drags, sleep/lock, display changes
 | `NotchTheme` | The themes, one JSON file each (`NotchTheme/Themes`), with the fonts and icon sets they name and the themed controls every tab draws with ([docs/themes.md](docs/themes.md)) |
 | `NotchSurface` | Fixed click-through `NSPanel` per display, animatable `NotchShape`, `PanelCoordinator` (displays, sleep, lock), notch geometry from **public** APIs (`safeAreaInsets`, `auxiliaryTop*Area`), and the tab row's editor (`TabEditor`) and app drawer (`AppDrawer`) |
 | `NotchFeatures` | Feature modules (Home, Media, Shelf, Clipboard, Calendar, Tasks, Notes, Shortcuts, Timer, Network, Mirror, and Prompter, adapted from [Textream](https://github.com/f/textream) (MIT)), each a `NotchFeature` with its views and settings, and the event-driven system monitors and hooks (volume, battery, accessories, volume keys, keyboard shortcuts, Show in Notch) |
-| `NotchUsage` | The GitHub build's developer tabs: AI Usage (provider tiles, rings, pace, spend, and trends, over providers adapted from [OpenUsage](https://github.com/robinebers/openusage) (MIT) in `NotchUsage/OpenUsage`) and Agents (Claude Code and Codex hooks, in `NotchUsage/Agents`) |
+| `NotchUsage` | The GitHub build's developer tabs: AI Usage (provider tiles, rings, pace, spend, and trends, over providers adapted from [OpenUsage](https://github.com/robinebers/openusage) (MIT) in `NotchUsage/OpenUsage`) and Agents (Claude Code, Codex, and Antigravity in `NotchUsage/Agents`) |
 | `NotchTransfer` | The GitHub build's Android sharing: Quick Share on Apple's own frameworks (Bonjour, CryptoKit, Network.framework) in `NotchTransfer/QuickShare`, with the shelf's request card, the send window, and settings |
 | `NotchMixer` | The GitHub build's Sound tab: output and input devices and their volume, and per-app volume on Core Audio process taps (macOS 14.2+), with a private aggregate device for each app turned down while it plays |
 | `ThirdParty/` | [mediaremote-adapter](https://github.com/ungive/mediaremote-adapter) (BSD-3-Clause) as a git submodule |
@@ -391,22 +390,20 @@ sign-ins doesn't fit the App Store's sandbox.
 
 ## Agent status
 
-The Agents tab shows what Claude Code and Codex are doing in your terminals:
-working, finished, or waiting for you to approve something. While one waits,
-the closed notch shows a raised hand and the project until you answer, and when
-one finishes while its app is in the background, the notch says so. **Go**
-brings its terminal forward.
+The Agents tab shows when Claude Code, Codex, and Google Antigravity start and
+finish work. Claude Code and Codex can also show approval requests. The closed
+notch shows the project while approval is pending and briefly announces a
+background completion. **Go** brings forward the app when it can be identified.
 
-Nothing is connected until you connect it, in the tab or in **Settings ›
-Agents**. Connecting adds hooks to the tool's own settings
-(`~/.claude/settings.json`, or `~/.codex/hooks.json`, which Codex asks you to
-trust the next time it starts), next to any hooks already there, and
-disconnecting takes out exactly those. The hooks run in the background, so an
-agent never waits on them, and they write one small file per session: its
-state, project folder, terminal app, and what it's waiting for, never your
-prompts or code. Nothing leaves your Mac; see [PRIVACY.md](PRIVACY.md#agent-status).
-Like AI Usage, it's in the GitHub build only, since hooks don't fit the App
-Store's sandbox.
+Connect each tool in **Settings › Agents**. ILoveNotch adds its hooks alongside
+your existing hooks and removes its own entries on disconnect. Once connected,
+Codex can pick up a turn already running from its local session logs. To see
+approval requests, review the ILoveNotch hooks in Codex **Settings › Hooks** or
+run `/hooks` in the CLI. Antigravity reports starts and finishes from its desktop
+app, IDE, and CLI as they happen after connecting.
+
+Agent tracking stays on your Mac. See [PRIVACY.md](PRIVACY.md#agent-status).
+The Agents tab is available in the GitHub build.
 
 ## Show in Notch
 
