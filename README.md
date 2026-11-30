@@ -393,7 +393,10 @@ sign-ins doesn't fit the App Store's sandbox.
 The Agents tab shows when Claude Code, Codex, and Google Antigravity start and
 finish work. Claude Code and Codex can also show approval requests. The closed
 notch shows the project while approval is pending and briefly announces a
-background completion. **Go** brings forward the app when it can be identified.
+background completion. Each row names its provider and shows the conversation
+title when available. The arrow opens a desktop Codex conversation directly or
+brings forward the associated app, including Antigravity and its IDE. You can
+copy an Antigravity conversation ID from its row's context menu.
 
 Connect each tool in **Settings › Agents**. ILoveNotch adds its hooks alongside
 your existing hooks and removes its own entries on disconnect. Once connected,

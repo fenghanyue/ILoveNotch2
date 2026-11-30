@@ -11,18 +11,20 @@ actor CodexAgentSessions {
     }
 
     private let directory: URL
+    private let titleIndex: URL
     private var cache: [String: Cached] = [:]
+    private var titles: [String: String] = [:]
+    private var titleIndexStamp: (size: Int, modified: Date)?
     private static let history: TimeInterval = 24 * 60 * 60
     // An incomplete rollout can be left behind by a crash. Expire it after an hour without writes.
     private static let inactivity: TimeInterval = 60 * 60
-    private static let idCharacters = CharacterSet(
-        charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")
-
     init(home: URL) {
         directory = home.appending(path: "sessions", directoryHint: .isDirectory)
+        titleIndex = home.appending(path: "session_index.jsonl")
     }
 
     func scan(now: Date = .now) -> [AgentSession] {
+        refreshTitles()
         let files = JSONLScanning.jsonlFiles(under: directory)
         var next: [String: Cached] = [:]
         var sessions: [String: AgentSession] = [:]
@@ -39,15 +41,54 @@ actor CodexAgentSessions {
                 }
             }
             next[file.path] = entry
-            guard let session = entry.session, now.timeIntervalSince(session.updated) < Self.history,
+            guard var session = entry.session, now.timeIntervalSince(session.updated) < Self.history,
                 session.state != .working || now.timeIntervalSince(file.mtime) < Self.inactivity
             else { continue }
             if sessions[session.id].map({ $0.updated >= session.updated }) != true {
+                session.title = session.tool.conversationID(from: session.id).flatMap { titles[$0] }
                 sessions[session.id] = session
             }
         }
         cache = next
         return Array(sessions.values)
+    }
+
+    private struct TitleEntry: Decodable, Sendable {
+        let id: String
+        let name: String
+
+        enum CodingKeys: String, CodingKey {
+            case id
+            case name = "thread_name"
+        }
+    }
+
+    private func refreshTitles() {
+        // Use a fresh URL for the stat so URL resource-value caches cannot hide an append.
+        let file = URL(filePath: titleIndex.path)
+        guard let values = try? file.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey]),
+            let size = values.fileSize, let modified = values.contentModificationDate
+        else {
+            titleIndexStamp = nil
+            titles = [:]
+            return
+        }
+        if let stamp = titleIndexStamp, stamp.size == size, stamp.modified == modified { return }
+        let result = try? JSONLStreamingReader.read(path: file.path, initialState: JSONLStatelessParserState()) {
+            data, _ in
+            let decoder = JSONDecoder()
+            return data.split(separator: UInt8(ascii: "\n")).compactMap {
+                try? decoder.decode(TitleEntry.self, from: $0)
+            }
+        }
+        guard let entries = result?.items else { return }
+        var updated: [String: String] = [:]
+        for entry in entries {
+            let name = entry.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !name.isEmpty { updated[entry.id] = name }
+        }
+        titles = updated
+        titleIndexStamp = (size, modified)
     }
 
     private static func read(_ file: JSONLScanning.DiscoveredFile) throws -> AgentSession? {
@@ -58,8 +99,7 @@ actor CodexAgentSessions {
         guard let header = try handle.read(upToCount: limit), let line = header.split(separator: newline).first,
             let meta = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
             meta["type"] as? String == "session_meta", let payload = meta["payload"] as? [String: Any],
-            let id = payload["id"] as? String, !id.isEmpty,
-            id.unicodeScalars.allSatisfy(Self.idCharacters.contains),
+            let id = payload["id"] as? String, AgentTool.isValidConversationID(id),
             !isSubagent(payload),
             let turn = try latestTurn(in: handle, length: UInt64(file.size))
         else { return nil }

@@ -17,6 +17,8 @@ public struct AgentSession: Identifiable, Hashable, Sendable {
     public var state: State
     /// The folder it works in, by name.
     public var project: String
+    /// The provider's saved conversation title, when available.
+    public var title: String?
     /// The app it runs in: a Terminal, iTerm, VS Code, and so on.
     public var app: String?
     /// The agent's process, to tell a session that ended without saying so.
@@ -82,17 +84,20 @@ public struct AgentEvent: Identifiable, Hashable, Sendable {
 
     public let id = UUID()
     public let kind: Kind
-    /// When its hook wrote it.
+    /// When the hook or local session log reported it.
     public let time: Date
     /// Its session's id, "<tool>-<session id>".
     public let session: String
     public let tool: AgentTool
     public let project: String
+    public let title: String?
     public let app: String?
     /// What it asked for, in the tool's words.
     public let detail: String?
     /// How long it worked, for one that finished after the tab saw it start.
     public let took: TimeInterval?
+
+    var conversationID: String? { tool.conversationID(from: session) }
 
     /// What it asked for, short: "use Bash", from Claude Code's "Claude needs your permission to use
     /// Bash" or Codex's "Wants to use Bash" (as `AgentSession` reads it). Nil for any other words.
@@ -102,6 +107,30 @@ public struct AgentEvent: Identifiable, Hashable, Sendable {
             return String(detail.dropFirst(prefix.count))
         }
         return nil
+    }
+}
+
+/// A destination Launch Services can open for an event.
+struct AgentDestination: Equatable {
+    let url: URL
+    let label: String
+
+    static func isCodexDesktop(_ app: String?) -> Bool {
+        app == "com.openai.codex" || app == "com.openai.chat"
+    }
+
+    static func resolve(
+        tool: AgentTool, session: String, app: String?,
+        handlesLink: (URL) -> Bool, findApplication: (String) -> URL?
+    ) -> Self? {
+        if tool == .codex, isCodexDesktop(app) {
+            guard let id = tool.conversationID(from: session), id != "new", id != ".", id != "..",
+                let link = URL(string: "codex://threads")?.appending(path: id), handlesLink(link)
+            else { return nil }
+            return Self(url: link, label: "Open Codex conversation")
+        }
+        guard let app, let url = findApplication(app) else { return nil }
+        return Self(url: url, label: "Open \(url.deletingPathExtension().lastPathComponent)")
     }
 }
 
@@ -167,17 +196,33 @@ public final class AgentsFeature: NotchFeature {
     /// Looks at the tools' settings again, which the user may have edited by hand.
     public func refreshConnected() { update() }
 
-    /// Brings the app the session runs in forward. Through Launch Services, like opening Calendar
-    /// from its tab: the notch's app is never active, and macOS ignores activation requests from
-    /// apps that aren't.
-    public func open(_ session: AgentSession) { open(app: session.app) }
+    /// Opens a desktop Codex conversation or brings its associated app forward.
+    public func open(_ session: AgentSession) {
+        if let destination = destination(tool: session.tool, session: session.id, app: session.app) {
+            open(destination)
+        }
+    }
 
-    /// Brings forward the app an event's session ran in, even once the session is over.
-    public func open(_ event: AgentEvent) { open(app: event.app) }
+    /// Opens an event's destination, even once its session is over.
+    public func open(_ event: AgentEvent) {
+        if let destination = destination(for: event) { open(destination) }
+    }
 
-    private func open(app: String?) {
-        guard let app, let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: app) else { return }
-        NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
+    func destination(for event: AgentEvent, currentSession: AgentSession? = nil) -> AgentDestination? {
+        destination(tool: event.tool, session: event.session, app: currentSession?.app ?? event.app)
+    }
+
+    private func destination(tool: AgentTool, session: String, app: String?) -> AgentDestination? {
+        let workspace = NSWorkspace.shared
+        return AgentDestination.resolve(
+            tool: tool, session: session, app: app,
+            handlesLink: { workspace.urlForApplication(toOpen: $0) != nil },
+            findApplication: { workspace.urlForApplication(withBundleIdentifier: $0) })
+    }
+
+    @discardableResult
+    func open(_ destination: AgentDestination) -> Bool {
+        NSWorkspace.shared.open(destination.url)
     }
 
     /// Whether `event` is an ask its agent is still waiting on: its session's latest write.
@@ -282,15 +327,19 @@ public final class AgentsFeature: NotchFeature {
         dismissedCodex = dismissedCodex.filter { now.timeIntervalSince($0.value) < 24 * 3600 }
         for var session in codexSessions {
             if let dismissed = dismissedCodex[session.id], session.updated <= dismissed { continue }
-            if let hook = byID[session.id] {
+            if var hook = byID[session.id] {
                 // The hook can report approval and the originating app. Prefer it over the same
                 // turn boundary, but let a later log event replace an older hook state.
+                let app = AgentDestination.isCodexDesktop(session.app) ? session.app : hook.app ?? session.app
                 if hook.updated >= session.updated
                     || (hook.state == session.state && session.updated.timeIntervalSince(hook.updated) < 2)
                 {
+                    hook.title = session.title
+                    hook.app = app
+                    byID[session.id] = hook
                     continue
                 }
-                session.app = hook.app ?? session.app
+                session.app = app
             }
             byID[session.id] = session
         }
@@ -343,7 +392,8 @@ public final class AgentsFeature: NotchFeature {
             events.append(
                 AgentEvent(
                     kind: kind, time: session.updated, session: session.id, tool: session.tool,
-                    project: session.project, app: session.app, detail: kind == .asked ? session.detail : nil,
+                    project: session.project, title: session.title, app: session.app,
+                    detail: kind == .asked ? session.detail : nil,
                     took: kind == .finished ? start.map { session.updated.timeIntervalSince($0.time) } : nil))
         }
         let dayAgo = now.addingTimeInterval(-24 * 3600)

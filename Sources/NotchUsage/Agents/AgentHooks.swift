@@ -8,6 +8,20 @@ public enum AgentTool: String, CaseIterable, Identifiable, Sendable {
 
     public var id: Self { self }
 
+    private static let conversationIDCharacters = CharacterSet(
+        charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")
+
+    static func isValidConversationID(_ id: String) -> Bool {
+        !id.isEmpty && id.unicodeScalars.allSatisfy(conversationIDCharacters.contains)
+    }
+
+    func conversationID(from session: String) -> String? {
+        let prefix = "\(rawValue)-"
+        guard session.hasPrefix(prefix) else { return nil }
+        let id = String(session.dropFirst(prefix.count))
+        return Self.isValidConversationID(id) ? id : nil
+    }
+
     public var name: String {
         switch self {
         case .claude: "Claude Code"

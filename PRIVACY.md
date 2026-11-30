@@ -114,7 +114,8 @@ app information.
 
 For connected Codex sessions, ILoveNotch also reads local rollout files from
 `$CODEX_HOME/sessions` to recover the project and the latest start or finish, even
-when a hook hasn't run yet. ILoveNotch writes no prompts, code, or tool output to
+when a hook hasn't run yet. The saved Codex title comes from the local
+`$CODEX_HOME/session_index.jsonl` file. ILoveNotch writes no prompts, code, or tool output to
 its agent files and sends no agent data off the Mac. Disconnecting removes the
 tool's hooks and status files. The script is removed when no tool remains
 connected.

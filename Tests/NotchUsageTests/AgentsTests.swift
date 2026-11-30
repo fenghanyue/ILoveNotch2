@@ -257,22 +257,61 @@ struct AgentsFeatureTests {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let timestamp = ISO8601DateFormatter().string(from: .now)
         let rollout = """
-            {"timestamp":"\(timestamp)","type":"session_meta","payload":{"id":"t-9","cwd":"/work/api"}}
+            {"timestamp":"\(timestamp)","type":"session_meta","payload":{"id":"t-9","cwd":"/work/api","originator":"Codex Desktop"}}
             {"timestamp":"\(timestamp)","type":"event_msg","payload":{"type":"task_started","turn_id":"turn-1"}}
             {"type":"response_item","payload":{"output":"\(String(repeating: "x", count: 140_000))"}}
             """
         try rollout.write(to: folder.appending(path: "rollout-test.jsonl"), atomically: true, encoding: .utf8)
+        let titleIndex = """
+            {"id":"t-9","thread_name":"Earlier title"}
+            incomplete record
+            {"id":"t-9","thread_name":"Review the API"}
+            """
+        try titleIndex.write(
+            to: sandbox.hooks.codexHome.appending(path: "session_index.jsonl"), atomically: true, encoding: .utf8)
 
         let agents = AgentsFeature(hooks: sandbox.hooks, defaults: defaults)
         agents.phase = .background
         defer { agents.phase = .stopped }
         #expect(await eventually { agents.sessions.first?.state == .working })
-        #expect(agents.events.first?.project == "api")
+        #expect(agents.events.first?.project == "api" && agents.events.first?.title == "Review the API")
 
         let input = #"{"session_id":"t-9","cwd":"/work/api","tool_name":"exec_command"}"#
         try sandbox.runHook("codex", "waiting", input: input)
         #expect(await eventually { agents.sessions.first?.state == .waiting })
         #expect(agents.sessions.count == 1 && agents.events.first?.request == "use exec_command")
+        #expect(agents.events.first?.title == "Review the API" && agents.events.first?.app == "com.openai.codex")
+    }
+
+    @Test func anArrowOpensTheCodexConversationOrTheAssociatedApplication() {
+        let antigravity = URL(filePath: "/Applications/Antigravity.app")
+        let terminal = URL(filePath: "/System/Applications/Utilities/Terminal.app")
+        let applications = ["com.google.antigravity": antigravity, "com.apple.Terminal": terminal]
+        let desktop = AgentDestination.resolve(
+            tool: .codex, session: "codex-t-9", app: "com.openai.chat",
+            handlesLink: { $0.scheme == "codex" }, findApplication: { applications[$0] })
+        #expect(desktop?.url.absoluteString == "codex://threads/t-9")
+        #expect(desktop?.label == "Open Codex conversation")
+
+        let cli = AgentDestination.resolve(
+            tool: .codex, session: "codex-t-9", app: "com.apple.Terminal",
+            handlesLink: { _ in true }, findApplication: { applications[$0] })
+        #expect(cli?.url == terminal)
+
+        let agy = AgentDestination.resolve(
+            tool: .antigravity, session: "antigravity-a1", app: "com.google.antigravity",
+            handlesLink: { _ in true }, findApplication: { applications[$0] })
+        #expect(agy?.url == antigravity)
+        #expect(AgentTool.antigravity.conversationID(from: "antigravity-a1") == "a1")
+
+        #expect(
+            AgentDestination.resolve(
+                tool: .codex, session: "codex-t-9", app: "com.openai.codex",
+                handlesLink: { _ in false }, findApplication: { applications[$0] }) == nil)
+        #expect(
+            AgentDestination.resolve(
+                tool: .antigravity, session: "antigravity-a1", app: "unknown.app",
+                handlesLink: { _ in true }, findApplication: { applications[$0] }) == nil)
     }
 
     @Test func theTabOffersToConnectThenListsSessions() throws {
