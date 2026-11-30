@@ -5,9 +5,8 @@ import NotchTheme
 import SwiftUI
 
 /// The Agents tab: a timeline of what the connected tools' agents did, newest first (started, asked,
-/// finished), filtered to who needs you or to one tool, every row a way back to its terminal. An ask
-/// still waiting is lit orange in every theme, without pulsing. The hooks only report, so it offers
-/// its terminal, where it's answered, rather than Allow and Deny. Each theme reads its own way
+/// finished), filtered to who needs you or to one tool. A row opens its conversation or app when
+/// one is available. An ask still waiting is lit orange in every theme. Each theme reads its own way
 /// (`Look`), and the times move on once a minute.
 struct AgentsView: View {
     let agents: AgentsFeature
@@ -15,6 +14,7 @@ struct AgentsView: View {
     @Environment(\.theme) private var theme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var filter = Filter.all
+    @State private var openFailed = false
 
     enum Filter: Hashable {
         case all, needsYou
@@ -38,9 +38,8 @@ struct AgentsView: View {
         } else if agents.events.isEmpty {
             FeatureUnavailableView(
                 symbol: "terminal", title: "No agents at work",
-                message: "What \(names(agents.connected)) does shows up here, newest first.")
+                message: "Activity from \(names(agents.connected)) will appear here.")
         } else {
-            // Narrower than the default notch, rows drop the agent.
             GeometryReader { proxy in
                 TimelineView(.periodic(from: .now, by: 60)) { context in
                     feed(now: context.date, narrow: proxy.size.width < 380)
@@ -54,15 +53,14 @@ struct AgentsView: View {
             FeatureUnavailableView(
                 symbol: "terminal", title: "Your coding agents, in the notch",
                 message: agents.available.isEmpty
-                    ? "Install Claude Code or Codex, then connect it here."
-                    : "The notch shows when an agent needs your approval or finishes, and takes you back to its "
-                        + "terminal. Connecting adds a hook to the tool's own settings.")
+                    ? "Install Claude Code, Codex, or Antigravity, then connect it here."
+                    : "See when a connected agent starts or finishes. Connecting adds hooks to the tool's settings.")
             HStack(spacing: 8) {
                 ForEach(agents.available) { tool in
-                    Button("Connect \(tool.name)") { agents.connect(tool) }
+                    Button("Connect \(tool.shortName)") { agents.connect(tool) }
                         .buttonStyle(.plain)
                         .themeFont(.body, .caption, weight: .semibold)
-                        .padding(.horizontal, 10)
+                        .padding(.horizontal, 7)
                         .padding(.vertical, 4)
                         .themePlatter(0.15, in: Capsule())
                 }
@@ -79,7 +77,12 @@ struct AgentsView: View {
     private func feed(now: Date, narrow: Bool) -> some View {
         let shown = agents.events.filter(shows)
         return VStack(spacing: 6) {
-            filterBar(now: now)
+            filterBar(now: now, narrow: narrow)
+            if openFailed {
+                Text("Couldn’t open the destination.")
+                    .themeFont(.body, .caption)
+                    .foregroundStyle(.orange)
+            }
             if shown.isEmpty {
                 Text(look == .log ? "# nothing here" : filter == .needsYou ? "Nothing needs you" : "Nothing yet")
                     .themeFont(look == .log ? .mono : .body, .caption)
@@ -89,7 +92,7 @@ struct AgentsView: View {
                 ScrollView {
                     LazyVStack(spacing: 0) {
                         ForEach(shown) { event in
-                            row(event, now: now, narrow: narrow)
+                            row(event, now: now)
                                 .transition(reduceMotion ? .opacity : .push(from: .top))
                         }
                     }
@@ -113,7 +116,7 @@ struct AgentsView: View {
 
     /// All and Needs you, then a filter per tool when more than one is connected; the date on the
     /// right, shorter or gone where it doesn't fit.
-    private func filterBar(now: Date) -> some View {
+    private func filterBar(now: Date, narrow: Bool) -> some View {
         let tools = AgentTool.allCases.filter(agents.connected.contains)
         let filters = [Filter.all, .needsYou] + (tools.count > 1 ? tools.map(Filter.tool) : [])
         let waiting = agents.events.count(where: agents.needsYou)
@@ -122,11 +125,12 @@ struct AgentsView: View {
                 let lit = filter == option
                 Button {
                     filter = option
+                    openFailed = false
                 } label: {
-                    Text(label(option, waiting: waiting))
+                    Text(label(option, waiting: waiting, narrow: narrow))
                         .themeFont(look == .log ? .mono : .body, size: 11.5, weight: .semibold)
                         .themeSelectionInk(lit)
-                        .padding(.horizontal, 10)
+                        .padding(.horizontal, narrow ? 6 : 10)
                         .frame(height: 24)
                         .background {
                             if lit { SelectionMark(in: Capsule()) }
@@ -148,14 +152,14 @@ struct AgentsView: View {
         .frame(height: 26)
     }
 
-    private func label(_ filter: Filter, waiting: Int) -> String {
+    private func label(_ filter: Filter, waiting: Int, narrow: Bool) -> String {
         switch (filter, look) {
-        case (.all, .log): "all"
-        case (.all, _): "All"
+        case (.all, .log): "recent"
+        case (.all, _): "Recent"
         case (.needsYou, .log): "waiting:\(waiting)"
         case (.needsYou, _): waiting > 0 ? "Needs you · \(waiting)" : "Needs you"
         case (.tool(let tool), .log): tool.rawValue
-        case (.tool(let tool), _): tool.name
+        case (.tool(let tool), _): narrow ? tool.shortName : tool.name
         }
     }
 
@@ -173,8 +177,8 @@ struct AgentsView: View {
                 .fixedSize()
         case .dots:
             let count = agents.events.count
-            let today = agents.events.last.map { Calendar.current.isDate($0.time, inSameDayAs: now) } ?? true
-            Text((today && !short ? "Today · " : "") + (count == 1 ? "1 event" : "\(count) events"))
+            let countLabel = count == 1 ? "1 event" : "\(count) events"
+            Text(short ? countLabel : countLabel + " · 24h")
                 .themeFont(.body, size: 11, weight: .medium)
                 .fixedSize()
         }
@@ -193,11 +197,16 @@ struct AgentsView: View {
         }
     }
 
-    private func row(_ event: AgentEvent, now: Date, narrow: Bool) -> some View {
+    private func row(_ event: AgentEvent, now: Date) -> some View {
         let session = agents.sessions.first { $0.id == event.session }
+        let working =
+            event.kind == .started && session?.state == .working
+            && agents.events.first { $0.session == event.session && $0.kind == .started }?.id == event.id
         return FeedRow(
-            event: event, look: look, pending: agents.needsYou(event), tint: color(event.kind), ask: color(.asked),
-            time: time(event, now: now), narrow: narrow, open: { agents.open(event) },
+            event: event, title: session?.title ?? event.title ?? event.project, look: look,
+            pending: agents.needsYou(event), working: working, tint: color(event.kind), ask: color(.asked),
+            time: time(event, now: now), destination: agents.destination(for: event, currentSession: session),
+            open: { openFailed = !agents.open($0) },
             clear: session.map { session in { agents.clear(session) } })
     }
 
@@ -234,27 +243,27 @@ struct AgentsView: View {
         timeZone: .current, calendar: .current)
 }
 
-/// One event: when, its marker (a lit dot, or a tag in a log), the project, what happened, and which
-/// agent, with a way to its terminal. A click anywhere on it goes there too.
+/// One event, with its title, provider, and status visible at every notch width.
 private struct FeedRow: View {
     let event: AgentEvent
+    let title: String
     let look: AgentsView.Look
     /// An ask still waiting: lit in `ask`, and its terminal offered in words.
     let pending: Bool
+    let working: Bool
     /// The kind's color.
     let tint: Color
     let ask: Color
     let time: String
-    /// Leaves out the agent, for the narrowest notch.
-    let narrow: Bool
-    let open: () -> Void
+    let destination: AgentDestination?
+    let open: (AgentDestination) -> Void
     /// Forgets the session, while there is one.
     let clear: (() -> Void)?
 
     @Environment(\.theme) private var theme
     @State private var hovering = false
 
-    static let height: CGFloat = 30
+    static let height: CGFloat = 34
     static let marker: CGFloat = 18
     static let spacing: CGFloat = 8
     static let leading: CGFloat = 6
@@ -272,30 +281,63 @@ private struct FeedRow: View {
     private var radius: CGFloat? { theme.controls?.radius.map { CGFloat($0) } }
 
     var body: some View {
+        Group {
+            if let destination {
+                Button {
+                    open(destination)
+                } label: {
+                    content
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint(destination.label)
+            } else {
+                content.accessibilityElement(children: .combine)
+            }
+        }
+        .help(helpText)
+        .onHover { hovering = $0 }
+        .contextMenu {
+            if let destination { Button(destination.label) { open(destination) } }
+            if event.tool == .antigravity, let id = event.conversationID {
+                Button("Copy conversation ID") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(id, forType: .string)
+                }
+            }
+            if let clear { Button("Clear", action: clear) }
+        }
+    }
+
+    private var helpText: String {
+        let workspace = title == event.project ? nil : "Workspace: \(event.project)"
+        return [title, workspace, destination?.label].compactMap { $0 }.joined(separator: "\n")
+    }
+
+    private var content: some View {
         let shape = RoundedRectangle(cornerRadius: radius ?? 10, style: .continuous)
-        HStack(spacing: Self.spacing) {
+        return HStack(spacing: Self.spacing) {
             timeLabel
                 .foregroundStyle(pending ? ask : theme.color(.secondary))
                 .lineLimit(1)
                 .frame(width: Self.timeWidth(look), alignment: .trailing)
             marker
-            // The project's whole name first, cut only when the row runs out; short ones keep a column.
-            Text(event.project)
-                .themeFont(look == .log ? .mono : .display, size: projectSize, weight: .semibold)
-                .lineLimit(1)
-                .frame(minWidth: 76, alignment: .leading)
-                .layoutPriority(1)
-            what
-                .themeFont(role, size: 12)
-                .lineLimit(1)
-                .frame(minWidth: 90, maxWidth: .infinity, alignment: .leading)
-            if !narrow, !pending {
-                Text(look == .log ? event.tool.rawValue : event.tool.shortName)
-                    .themeFont(role, size: 11)
-                    .foregroundStyle(.themeSecondary)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title)
+                    .themeFont(look == .log ? .mono : .display, size: projectSize, weight: .semibold)
                     .lineLimit(1)
-                    .frame(width: 40, alignment: .leading)
+                HStack(spacing: 5) {
+                    Text(event.tool.name)
+                        .foregroundStyle(.themeSecondary)
+                        .fixedSize(horizontal: true, vertical: false)
+                    Text("·")
+                        .foregroundStyle(.themeSecondary)
+                        .accessibilityHidden(true)
+                    what
+                }
+                .themeFont(role, size: 11)
+                .lineLimit(1)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             trailing
         }
         .padding(.leading, Self.leading)
@@ -307,19 +349,8 @@ private struct FeedRow: View {
                 shape.strokeBorder(ask.opacity(0.4), lineWidth: 1)
             }
         }
-        .themePlatter(hovering && !pending ? 0.06 : 0, in: shape)
+        .themePlatter(hovering && destination != nil && !pending ? 0.06 : 0, in: shape)
         .contentShape(shape)
-        .onTapGesture(perform: open)
-        .onHover { hovering = $0 }
-        .help(event.app == nil ? "" : pending ? "Answer it in its terminal" : "Go to its terminal")
-        .contextMenu {
-            Button("Go to Terminal", action: open).disabled(event.app == nil)
-            if let clear { Button("Clear", action: clear) }
-        }
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(.isButton)
-        .accessibilityAction { open() }
-        .accessibilityAction(named: "Clear") { clear?() }
     }
 
     private var projectSize: CGFloat {
@@ -377,8 +408,8 @@ private struct FeedRow: View {
     private var words: (verb: String, rest: String) {
         let request = event.request
         switch (event.kind, look) {
-        case (.started, .log): return ("", "started")
-        case (.started, _): return ("Started", " working")
+        case (.started, .log): return ("", working ? "working" : "started")
+        case (.started, _): return working ? ("Working", "") : ("Started", " working")
         case (.asked, .log):
             if pending { return (request ?? event.detail ?? "approval", "?") }
             return ("", request.map { "asked to \($0)" } ?? event.detail.map { "asked: \($0)" } ?? "asked")
@@ -397,37 +428,27 @@ private struct FeedRow: View {
         }
     }
 
-    /// The terminal, offered in words for a waiting ask (the notch can't answer it), else an arrow.
-    /// The narrowest notch says just "Open", to leave the ask room.
+    /// The row's action indicator, with a text label for pending approval requests.
     @ViewBuilder private var trailing: some View {
-        if event.app == nil {
+        if destination == nil {
             Color.clear.frame(width: 24, height: 22)
         } else if pending {
             let shape = radius.map { AnyShape(RoundedRectangle(cornerRadius: $0)) } ?? AnyShape(Capsule())
-            Button(action: open) {
-                Text(look == .log ? "[open]" : narrow ? "Open" : "Open Terminal")
-                    .themeFont(role, size: 11, weight: .semibold)
-                    .foregroundStyle(theme.surface.color.color)
-                    .padding(.horizontal, 9)
-                    .frame(height: 22)
-                    .background(ask, in: shape)
-                    .fixedSize()
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .help("Answer it in its terminal")
+            Text(look == .log ? "[open]" : "Open")
+                .themeFont(role, size: 11, weight: .semibold)
+                .foregroundStyle(theme.surface.color.color)
+                .padding(.horizontal, 9)
+                .frame(height: 22)
+                .background(ask, in: shape)
+                .fixedSize()
+                .accessibilityHidden(true)
         } else {
-            Button(action: open) {
-                ThemeSymbol("arrow.up.right")
-                    .themeFont(.body, size: 10, weight: .semibold)
-                    .foregroundStyle(.themeSecondary)
-                    .frame(width: 24, height: 22)
-                    .themePlatter(0.08, in: Capsule())
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .help("Go to its terminal")
-            .accessibilityLabel("Open \(event.project)'s terminal")
+            ThemeSymbol("arrow.up.right")
+                .themeFont(.body, size: 10, weight: .semibold)
+                .foregroundStyle(.themeSecondary)
+                .frame(width: 24, height: 22)
+                .themePlatter(0.08, in: Capsule())
+                .accessibilityHidden(true)
         }
     }
 }
@@ -472,7 +493,11 @@ private struct AgentsSettings: View {
 
     private func explanation(_ tool: AgentTool) -> String {
         guard agents.available.contains(tool) else { return "Not on this Mac." }
-        let adds = "Adds hooks to ~/\(tool.configPath); turning this off removes them."
-        return tool == .codex ? adds + " Codex asks you to trust them the next time it starts." : adds
+        return switch tool {
+        case .claude: "Tracks activity and approval requests through Claude Code hooks."
+        case .codex:
+            "Reads local turn status. For approval requests, review the hooks in Codex Settings › Hooks or /hooks."
+        case .antigravity: "Tracks starts and finishes from the Antigravity app, IDE, and CLI through hooks."
+        }
     }
 }

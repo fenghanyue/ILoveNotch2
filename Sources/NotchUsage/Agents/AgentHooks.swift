@@ -4,14 +4,29 @@ import NotchFeatures
 
 /// A coding agent whose hooks can report to the notch.
 public enum AgentTool: String, CaseIterable, Identifiable, Sendable {
-    case claude, codex
+    case claude, codex, antigravity
 
     public var id: Self { self }
+
+    private static let conversationIDCharacters = CharacterSet(
+        charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")
+
+    static func isValidConversationID(_ id: String) -> Bool {
+        !id.isEmpty && id.unicodeScalars.allSatisfy(conversationIDCharacters.contains)
+    }
+
+    func conversationID(from session: String) -> String? {
+        let prefix = "\(rawValue)-"
+        guard session.hasPrefix(prefix) else { return nil }
+        let id = String(session.dropFirst(prefix.count))
+        return Self.isValidConversationID(id) ? id : nil
+    }
 
     public var name: String {
         switch self {
         case .claude: "Claude Code"
         case .codex: "Codex"
+        case .antigravity: "Antigravity"
         }
     }
 
@@ -19,7 +34,7 @@ public enum AgentTool: String, CaseIterable, Identifiable, Sendable {
     public var shortName: String {
         switch self {
         case .claude: "Claude"
-        case .codex: "Codex"
+        case .codex, .antigravity: name
         }
     }
 
@@ -28,6 +43,7 @@ public enum AgentTool: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .claude: ".claude/settings.json"
         case .codex: ".codex/hooks.json"
+        case .antigravity: ".gemini/config/hooks.json"
         }
     }
 
@@ -36,11 +52,12 @@ public enum AgentTool: String, CaseIterable, Identifiable, Sendable {
     /// has waited a few seconds; Codex has an event for it. Claude's "waiting for your input" after
     /// every idle minute isn't asking for anything, so it's left out.
     var events: [(event: String, matcher: String?, state: String)] {
-        let waiting: (String, String?, String) =
-            switch self {
-            case .claude: ("Notification", "permission_prompt|elicitation_dialog", "waiting")
-            case .codex: ("PermissionRequest", nil, "waiting")
-            }
+        let waiting: (String, String?, String)
+        switch self {
+        case .claude: waiting = ("Notification", "permission_prompt|elicitation_dialog", "waiting")
+        case .codex: waiting = ("PermissionRequest", nil, "waiting")
+        case .antigravity: return [("PreInvocation", nil, "working"), ("Stop", nil, "done")]
+        }
         return [
             ("UserPromptSubmit", nil, "working"), waiting, ("PostToolUse", nil, "resumed"), ("Stop", nil, "done"),
             ("SessionEnd", nil, "ended"),
@@ -65,6 +82,7 @@ public enum AgentHooksError: LocalizedError, Equatable {
 /// `AgentsFeature` watches.
 public struct AgentHooks: Sendable {
     let home: URL
+    let codexHome: URL
     /// The hook script, named so ILoveNotch can always tell its hooks from anyone else's.
     let script: URL
     /// Where the script writes each session's state.
@@ -77,21 +95,34 @@ public struct AgentHooks: Sendable {
     public init() {
         self.init(
             home: FileManager.default.homeDirectoryForCurrentUser,
-            support: AppSupport.file(Self.scriptName).deletingLastPathComponent())
+            support: AppSupport.file(Self.scriptName).deletingLastPathComponent(),
+            codexHomePath: ProcessInfo.processInfo.environment["CODEX_HOME"])
     }
 
-    init(home: URL, support: URL) {
+    init(home: URL, support: URL, codexHomePath: String? = nil) {
         self.home = home
+        let path = codexHomePath?.trimmingCharacters(in: .whitespacesAndNewlines)
+        codexHome =
+            path.flatMap { $0.isEmpty ? nil : URL(filePath: ($0 as NSString).expandingTildeInPath) }
+            ?? home.appending(path: ".codex", directoryHint: .isDirectory)
         script = support.appending(path: Self.scriptName)
         states = support.appending(path: "Agents", directoryHint: .isDirectory)
         backups = support.appending(path: "Backups", directoryHint: .isDirectory)
     }
 
-    func configFile(_ tool: AgentTool) -> URL { home.appending(path: tool.configPath) }
+    func configFile(_ tool: AgentTool) -> URL {
+        tool == .codex ? codexHome.appending(path: "hooks.json") : home.appending(path: tool.configPath)
+    }
 
     /// Whether the tool is on this Mac: its settings folder exists.
     func isPresent(_ tool: AgentTool) -> Bool {
-        FileManager.default.fileExists(atPath: configFile(tool).deletingLastPathComponent().path)
+        let files = FileManager.default
+        if tool == .antigravity {
+            return ["antigravity", "antigravity-ide", "antigravity-cli"].contains { folder in
+                files.fileExists(atPath: home.appending(path: ".gemini/\(folder)").path)
+            }
+        }
+        return files.fileExists(atPath: configFile(tool).deletingLastPathComponent().path)
     }
 
     /// Whether the tool's settings have the notch's hooks.
@@ -99,6 +130,12 @@ public struct AgentHooks: Sendable {
         guard let data = try? Data(contentsOf: configFile(tool)),
             let settings = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
         else { return false }
+        if tool == .antigravity {
+            guard let group = settings[Self.scriptName] as? [String: Any] else { return false }
+            return tool.events.contains { event in
+                (group[event.event] as? [Any] ?? []).contains(where: Self.isOurs)
+            }
+        }
         return Self.hasOurs(settings)
     }
 
@@ -110,7 +147,12 @@ public struct AgentHooks: Sendable {
 
     /// Takes the tool's hooks out. With no tool left, the script and its session files go too.
     public func uninstall(_ tool: AgentTool) throws {
-        try edit(tool) { Self.removing(from: $0) }
+        try edit(tool) { Self.removing(tool, from: $0) }
+        let files = FileManager.default
+        for file in (try? files.contentsOfDirectory(at: states, includingPropertiesForKeys: nil)) ?? []
+        where file.lastPathComponent.hasPrefix("\(tool.rawValue)-") {
+            try? files.removeItem(at: file)
+        }
         guard !AgentTool.allCases.contains(where: isInstalled) else { return }
         try? FileManager.default.removeItem(at: states)
         try? FileManager.default.removeItem(at: script)
@@ -128,7 +170,7 @@ public struct AgentHooks: Sendable {
     }
 
     /// Single quotes keep the space in "Application Support" from splitting the command.
-    private var command: String { "'\(script.path)'" }
+    private var command: String { "'\(script.path.replacingOccurrences(of: "'", with: "'\\''"))'" }
 
     // MARK: Settings files
 
@@ -151,9 +193,9 @@ public struct AgentHooks: Sendable {
         }
         let changed = change(settings)
         guard !NSDictionary(dictionary: changed).isEqual(to: settings) else { return }
-        // Codex's hooks.json holds only hooks: one ILoveNotch emptied goes, rather than stay empty.
-        if tool == .codex, changed.isEmpty {
-            try? fileManager.removeItem(at: file)
+        // A standalone hooks.json can go away when the last hook is removed.
+        if tool != .claude, changed.isEmpty {
+            try fileManager.removeItem(at: file)
             return
         }
         try fileManager.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -179,7 +221,18 @@ public struct AgentHooks: Sendable {
     /// `settings` with the notch's hooks for `tool` after everyone else's, one group per event. It
     /// runs in the background (`async`), so an agent never waits on it.
     static func adding(_ tool: AgentTool, command: String, to settings: [String: Any]) -> [String: Any] {
-        var settings = removing(from: settings)
+        var settings = removing(tool, from: settings)
+        if tool == .antigravity {
+            var group = settings[scriptName] as? [String: Any] ?? [:]
+            for (event, _, state) in tool.events {
+                let handler: [String: Any] = [
+                    "type": "command", "command": "\(command) \(tool.rawValue) \(state)", "timeout": 2,
+                ]
+                group[event] = (group[event] as? [Any] ?? []) + [handler]
+            }
+            settings[scriptName] = group
+            return settings
+        }
         var events = settings["hooks"] as? [String: Any] ?? [:]
         for (event, matcher, state) in tool.events {
             var group: [String: Any] = [
@@ -194,7 +247,18 @@ public struct AgentHooks: Sendable {
 
     /// `settings` without the notch's hooks. Groups, events, and a `hooks` key left empty go too;
     /// everything else stays as it was.
-    static func removing(from settings: [String: Any]) -> [String: Any] {
+    static func removing(_ tool: AgentTool, from settings: [String: Any]) -> [String: Any] {
+        if tool == .antigravity {
+            guard var group = settings[scriptName] as? [String: Any] else { return settings }
+            for (event, _, _) in tool.events {
+                guard let handlers = group[event] as? [Any], handlers.contains(where: isOurs) else { continue }
+                let kept = handlers.filter { !isOurs($0) }
+                group[event] = kept.isEmpty ? nil : kept
+            }
+            var settings = settings
+            settings[scriptName] = group.isEmpty ? nil : group
+            return settings
+        }
         guard let events = settings["hooks"] as? [String: Any] else { return settings }
         var kept: [String: Any] = [:]
         for (event, value) in events {
@@ -223,21 +287,47 @@ public struct AgentHooks: Sendable {
     /// Runs on the agent's hook events. It writes one small file per session beside itself: the
     /// state, the project folder, the app the agent runs in, its process, and what it's waiting
     /// for. Never the prompt or any code, and nothing leaves the Mac. `plutil` reads the hook's
-    /// JSON, since macOS 14 has no `jq`. It never blocks the agent and always exits 0.
+    /// JSON, since macOS 14 has no `jq`. The script only reports status and always exits 0.
     static let scriptSource = #"""
         #!/bin/sh
-        # ILoveNotch agent status, run by Claude Code's and Codex's hooks. ILoveNotch adds the hooks
+        # ILoveNotch agent status, run by the tool's hooks. ILoveNotch adds the hooks
         # when you connect a tool in Settings > Agents and removes them when you disconnect.
-        # Usage: ilovenotch-agent-hook <claude|codex> <working|waiting|resumed|done|ended> < hook.json
+        # Usage: ilovenotch-agent-hook <claude|codex|antigravity> <working|waiting|resumed|done|ended> < hook.json
         tool=$1
         event=$2
         dir="$(dirname "$0")/Agents"
+        # Antigravity expects a JSON response, including on a no-op.
+        if [ "$tool" = antigravity ]; then
+            if [ "$event" = done ]; then printf '{"decision":""}\n'; else printf '{}\n'; fi
+        fi
         if [ ! -d "$dir" ]; then cat >/dev/null; exit 0; fi
         # After every tool call: only worth reading while one of this tool's sessions is waiting.
         if [ "$event" = resumed ] && ! grep -qsx waiting "$dir/$tool"-*; then cat >/dev/null; exit 0; fi
         input=$(cat)
         field() { printf '%s' "$input" | /usr/bin/plutil -extract "$1" raw -o - - 2>/dev/null | tr '\n\r' '  '; }
-        session=$(field session_id | tr -cd 'A-Za-z0-9._-')
+        app=${__CFBundleIdentifier:-}
+        parent=$PPID
+        if [ "$tool" = antigravity ]; then
+            session=$(field conversationId | tr -cd 'A-Za-z0-9._-')
+            [ -n "$session" ] || exit 0
+            file="$dir/$tool-$session"
+            if [ "$event" = done ] && [ "$(field fullyIdle | tr -d '[:space:]')" != true ]; then exit 0; fi
+            if [ "$event" = working ] && [ "$(head -n 1 "$file" 2>/dev/null)" = working ]; then exit 0; fi
+            cwd=$(field workspacePaths.0)
+            detail=
+            tool_name=
+            case $(field transcriptPath) in
+                */antigravity/brain/*) app=com.google.antigravity ;;
+                */antigravity-ide/brain/*) app=com.google.antigravity-ide ;;
+            esac
+            # A shell or a hook runner may be short-lived even while the conversation is open.
+            parent=
+        else
+            session=$(field session_id | tr -cd 'A-Za-z0-9._-')
+            cwd=$(field cwd)
+            detail=$(field message)
+            tool_name=$(field tool_name)
+        fi
         [ -n "$session" ] || exit 0
         file="$dir/$tool-$session"
         case $event in
@@ -248,8 +338,8 @@ public struct AgentHooks: Sendable {
         esac
         tmp=$(mktemp "$dir/.$tool.XXXXXX") || exit 0
         {
-            printf '%s\n' "$state" "$(field cwd)" "${__CFBundleIdentifier:-}" "${TERM_PROGRAM:-}" "$PPID"
-            printf '%s\n' "$(field message)" "$(field tool_name)"
+            printf '%s\n' "$state" "$cwd" "$app" "${TERM_PROGRAM:-}" "$parent"
+            printf '%s\n' "$detail" "$tool_name"
         } >"$tmp"
         mv -f "$tmp" "$file"
         exit 0
