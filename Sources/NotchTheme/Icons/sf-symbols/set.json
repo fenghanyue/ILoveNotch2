@@ -20,6 +20,7 @@
     "prompter": "scroll",
     "usage": "gauge.with.needle",
     "agents": "terminal",
+    "performance": "waveform.path.ecg.rectangle",
     "apps": "square.grid.2x2",
     "apps-on": "square.grid.2x2.fill",
     "pin": "pin",

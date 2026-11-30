@@ -47,7 +47,7 @@ struct NotchPreferencesTests {
     @Test func unknownStoredFeaturesAreIgnored() {
         defaults.set(["notes", "a-feature-from-the-future"], forKey: "disabledFeatures")
         let disabled = NotchPreferences(defaults: defaults).disabledFeatures
-        #expect(disabled == [.notes, .home, .mirror, .prompter], "and Home, the mirror, and the prompter start off")
+        #expect(disabled == NotchPreferences.offByDefault.union([.notes]))
     }
 
     @Test func tabsMoveAndKeepTheirPlaceWhileHidden() {
