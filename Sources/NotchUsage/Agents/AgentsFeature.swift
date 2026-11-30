@@ -5,7 +5,7 @@ import NotchFeatures
 import Observation
 import SwiftUI
 
-/// One agent session, as its hook last described it.
+/// One agent session, as last seen by its hook or local session log.
 public struct AgentSession: Identifiable, Hashable, Sendable {
     public enum State: String, Sendable {
         case working, waiting, done
@@ -17,6 +17,8 @@ public struct AgentSession: Identifiable, Hashable, Sendable {
     public var state: State
     /// The folder it works in, by name.
     public var project: String
+    /// The provider's saved conversation title, when available.
+    public var title: String?
     /// The app it runs in: a Terminal, iTerm, VS Code, and so on.
     public var app: String?
     /// The agent's process, to tell a session that ended without saying so.
@@ -82,17 +84,20 @@ public struct AgentEvent: Identifiable, Hashable, Sendable {
 
     public let id = UUID()
     public let kind: Kind
-    /// When its hook wrote it.
+    /// When the hook or local session log reported it.
     public let time: Date
     /// Its session's id, "<tool>-<session id>".
     public let session: String
     public let tool: AgentTool
     public let project: String
+    public let title: String?
     public let app: String?
     /// What it asked for, in the tool's words.
     public let detail: String?
     /// How long it worked, for one that finished after the tab saw it start.
     public let took: TimeInterval?
+
+    var conversationID: String? { tool.conversationID(from: session) }
 
     /// What it asked for, short: "use Bash", from Claude Code's "Claude needs your permission to use
     /// Bash" or Codex's "Wants to use Bash" (as `AgentSession` reads it). Nil for any other words.
@@ -105,11 +110,32 @@ public struct AgentEvent: Identifiable, Hashable, Sendable {
     }
 }
 
-/// Agent status: what Claude Code and Codex are doing in their terminals. Their own hooks (added
-/// only when the user connects a tool, see `AgentHooks`) write a small file per session; this
-/// watches that folder for changes, so nothing runs between events. While an agent waits for
-/// approval, the closed notch says so until it's answered; when one finishes while its app is in
-/// the background, the notch says that too. The GitHub build only: hooks don't fit the App Sandbox.
+/// A destination Launch Services can open for an event.
+struct AgentDestination: Equatable {
+    let url: URL
+    let label: String
+
+    static func isCodexDesktop(_ app: String?) -> Bool {
+        app == "com.openai.codex" || app == "com.openai.chat"
+    }
+
+    static func resolve(
+        tool: AgentTool, session: String, app: String?,
+        handlesLink: (URL) -> Bool, findApplication: (String) -> URL?
+    ) -> Self? {
+        if tool == .codex, isCodexDesktop(app) {
+            guard let id = tool.conversationID(from: session), id != "new", id != ".", id != "..",
+                let link = URL(string: "codex://threads")?.appending(path: id), handlesLink(link)
+            else { return nil }
+            return Self(url: link, label: "Open Codex conversation")
+        }
+        guard let app, let url = findApplication(app) else { return nil }
+        return Self(url: url, label: "Open \(url.deletingPathExtension().lastPathComponent)")
+    }
+}
+
+/// Connected tools report status through hooks. Codex also provides turn boundaries in its local
+/// session logs. The closed notch announces approval requests and background completions.
 @MainActor
 @Observable
 public final class AgentsFeature: NotchFeature {
@@ -138,6 +164,10 @@ public final class AgentsFeature: NotchFeature {
     private static let announceKey = "agents.announcesDone"
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private var watcher: DispatchSourceFileSystemObject?
+    @ObservationIgnored private let codexScanner: CodexAgentSessions
+    @ObservationIgnored private var codexMonitor: Task<Void, Never>?
+    @ObservationIgnored private var codexSessions: [AgentSession] = []
+    @ObservationIgnored private var dismissedCodex: [String: Date] = [:]
     @ObservationIgnored private var shownWaiting: Activity?
 
     public convenience init(defaults: UserDefaults = .standard) {
@@ -147,6 +177,7 @@ public final class AgentsFeature: NotchFeature {
     init(hooks: AgentHooks, defaults: UserDefaults) {
         self.hooks = hooks
         self.defaults = defaults
+        codexScanner = CodexAgentSessions(home: hooks.codexHome)
         announcesDone = defaults.object(forKey: Self.announceKey) as? Bool ?? true
     }
 
@@ -163,22 +194,35 @@ public final class AgentsFeature: NotchFeature {
     public func disconnect(_ tool: AgentTool) { change { try hooks.uninstall(tool) } }
 
     /// Looks at the tools' settings again, which the user may have edited by hand.
-    public func refreshConnected() {
-        connected = Set(AgentTool.allCases.filter(hooks.isInstalled))
-        if !connected.isEmpty { hooks.refreshScript() }
+    public func refreshConnected() { update() }
+
+    /// Opens a desktop Codex conversation or brings its associated app forward.
+    public func open(_ session: AgentSession) {
+        if let destination = destination(tool: session.tool, session: session.id, app: session.app) {
+            open(destination)
+        }
     }
 
-    /// Brings the app the session runs in forward. Through Launch Services, like opening Calendar
-    /// from its tab: the notch's app is never active, and macOS ignores activation requests from
-    /// apps that aren't.
-    public func open(_ session: AgentSession) { open(app: session.app) }
+    /// Opens an event's destination, even once its session is over.
+    public func open(_ event: AgentEvent) {
+        if let destination = destination(for: event) { open(destination) }
+    }
 
-    /// Brings forward the app an event's session ran in, even once the session is over.
-    public func open(_ event: AgentEvent) { open(app: event.app) }
+    func destination(for event: AgentEvent, currentSession: AgentSession? = nil) -> AgentDestination? {
+        destination(tool: event.tool, session: event.session, app: currentSession?.app ?? event.app)
+    }
 
-    private func open(app: String?) {
-        guard let app, let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: app) else { return }
-        NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
+    private func destination(tool: AgentTool, session: String, app: String?) -> AgentDestination? {
+        let workspace = NSWorkspace.shared
+        return AgentDestination.resolve(
+            tool: tool, session: session, app: app,
+            handlesLink: { workspace.urlForApplication(toOpen: $0) != nil },
+            findApplication: { workspace.urlForApplication(withBundleIdentifier: $0) })
+    }
+
+    @discardableResult
+    func open(_ destination: AgentDestination) -> Bool {
+        NSWorkspace.shared.open(destination.url)
     }
 
     /// Whether `event` is an ask its agent is still waiting on: its session's latest write.
@@ -189,6 +233,7 @@ public final class AgentsFeature: NotchFeature {
 
     /// Forgets a session, for one whose agent ended without saying so.
     public func clear(_ session: AgentSession) {
+        if session.tool == .codex { dismissedCodex[session.id] = .now }
         try? FileManager.default.removeItem(at: hooks.states.appending(path: session.id))
         reload(announcing: false)
     }
@@ -206,7 +251,9 @@ public final class AgentsFeature: NotchFeature {
     /// Watches the session folder while a tool is connected and the notch runs; stopped, it lets
     /// go of everything.
     private func update() {
-        refreshConnected()
+        connected = Set(AgentTool.allCases.filter(hooks.isInstalled))
+        if !connected.isEmpty { hooks.refreshScript() }
+        updateCodexMonitor()
         guard phase != .stopped, !connected.isEmpty else {
             watcher?.cancel()
             watcher = nil
@@ -217,6 +264,30 @@ public final class AgentsFeature: NotchFeature {
         }
         if watcher == nil { watch() }
         reload(announcing: false)
+    }
+
+    private func updateCodexMonitor() {
+        guard phase != .stopped, connected.contains(.codex) else {
+            codexMonitor?.cancel()
+            codexMonitor = nil
+            codexSessions = []
+            if !connected.contains(.codex) { dismissedCodex = [:] }
+            return
+        }
+        guard codexMonitor == nil else { return }
+        codexMonitor = Task(priority: .utility) { [weak self, codexScanner] in
+            while !Task.isCancelled {
+                let scanned = await codexScanner.scan()
+                guard !Task.isCancelled, self != nil else { return }
+                self?.applyCodexSessions(scanned)
+                do { try await Task.sleep(for: .seconds(15)) } catch { return }
+            }
+        }
+    }
+
+    private func applyCodexSessions(_ scanned: [AgentSession]) {
+        codexSessions = scanned
+        reload(announcing: true)
     }
 
     /// A new, renamed, or removed session file changes the folder; the hook script renames each
@@ -240,20 +311,42 @@ public final class AgentsFeature: NotchFeature {
         let files =
             (try? fileManager.contentsOfDirectory(
                 at: hooks.states, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
-        var found: [AgentSession] = []
+        var byID: [String: AgentSession] = [:]
         for file in files where !file.lastPathComponent.hasPrefix(".") {
             guard let contents = try? String(contentsOf: file, encoding: .utf8),
                 let modified = try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
-                let session = AgentSession(id: file.lastPathComponent, contents: contents, updated: modified)
+                let session = AgentSession(id: file.lastPathComponent, contents: contents, updated: modified),
+                connected.contains(session.tool)
             else { continue }
             if session.isOver(at: now) {
                 try? fileManager.removeItem(at: file)
             } else {
-                found.append(session)
+                byID[session.id] = session
             }
         }
+        dismissedCodex = dismissedCodex.filter { now.timeIntervalSince($0.value) < 24 * 3600 }
+        for var session in codexSessions {
+            if let dismissed = dismissedCodex[session.id], session.updated <= dismissed { continue }
+            if var hook = byID[session.id] {
+                // The hook can report approval and the originating app. Prefer it over the same
+                // turn boundary, but let a later log event replace an older hook state.
+                let app = AgentDestination.isCodexDesktop(session.app) ? session.app : hook.app ?? session.app
+                if hook.updated >= session.updated
+                    || (hook.state == session.state && session.updated.timeIntervalSince(hook.updated) < 2)
+                {
+                    hook.title = session.title
+                    hook.app = app
+                    byID[session.id] = hook
+                    continue
+                }
+                session.app = app
+            }
+            byID[session.id] = session
+        }
         // Waiting ones first, since those need the user; then the latest news.
-        found.sort { ($0.state == .waiting ? 1 : 0, $0.updated) > ($1.state == .waiting ? 1 : 0, $1.updated) }
+        let found = byID.values.sorted {
+            ($0.state == .waiting ? 1 : 0, $0.updated) > ($1.state == .waiting ? 1 : 0, $1.updated)
+        }
         let before = Dictionary(uniqueKeysWithValues: sessions.map { ($0.id, $0) })
         sessions = found
         record(found, since: before, now: now)
@@ -282,6 +375,11 @@ public final class AgentsFeature: NotchFeature {
             guard previous?.state != session.state || previous?.updated != session.updated,
                 !(previous?.state == .waiting && session.state == .working)
             else { continue }
+            if session.tool == .codex, session.state != .waiting, let previous, previous.state == session.state,
+                abs(session.updated.timeIntervalSince(previous.updated)) < 2
+            {
+                continue
+            }
             let kind: AgentEvent.Kind =
                 switch session.state {
                 case .working: .started
@@ -294,7 +392,8 @@ public final class AgentsFeature: NotchFeature {
             events.append(
                 AgentEvent(
                     kind: kind, time: session.updated, session: session.id, tool: session.tool,
-                    project: session.project, app: session.app, detail: kind == .asked ? session.detail : nil,
+                    project: session.project, title: session.title, app: session.app,
+                    detail: kind == .asked ? session.detail : nil,
                     took: kind == .finished ? start.map { session.updated.timeIntervalSince($0.time) } : nil))
         }
         let dayAgo = now.addingTimeInterval(-24 * 3600)

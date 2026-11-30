@@ -13,15 +13,18 @@ as they land, written for the people who use the app
 
 ### Added
 
+- The Agents tab tracks activity from the Antigravity app, IDE, and CLI after you connect it.
 - Calendar settings now include a Chinese guide to generating a Feishu CalDAV account and adding it to your Mac to see Feishu events in the notch.
 
 ### Fixed
 
+- Connected Codex sessions can appear in Agents while they are already running.
 - Antigravity quota refresh tries the remaining sign-in clients when a token belongs to a different client, preventing a valid login from appearing expired.
 - The compact player can start on macOS Sonoma with ad-hoc signing. Its update button opens the fork’s GitHub releases.
 
 ### Changed
 
+- Each Agents row shows its provider and, when available, the Codex conversation title. Arrows open the exact desktop Codex conversation or the associated app.
 - The closed player wraps its black background around the cover and playback control. When the track changes, its title unfolds below at the same width. Hover over the bars to see Pause and move away to bring the bars back. While paused, Play stays visible.
 
 ## [2.0.0] - 2026-11-20
