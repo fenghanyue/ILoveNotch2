@@ -26,7 +26,10 @@ public final class NotificationInbox {
         items.insert(item, at: 0)
         originalActions[item.id] = action
         trimHistory()
-        return present?(item) ?? false
+        Log.notifications.notice("Inbox recorded count=\(self.items.count, privacy: .public)")
+        let surfaceAccepted = present?(item) ?? false
+        Log.notifications.notice("Inbox surface accepted=\(surfaceAccepted, privacy: .public)")
+        return surfaceAccepted
     }
 
     func applyHistoryLimit(_ limit: Int) {

@@ -67,8 +67,13 @@ public final class NotificationsFeature: NotchFeature {
     }
 
     public func refreshAccess() {
-        hasAccess = VolumeKeyTap.isTrusted
-        if hasAccess, phase != .stopped { monitor.start() } else { monitor.stop() }
+        let trusted = VolumeKeyTap.isTrusted
+        hasAccess = trusted
+        let shouldMonitor = trusted && phase != .stopped
+        Log.notifications.notice(
+            "Notification access trusted=\(trusted, privacy: .public) monitoring=\(shouldMonitor, privacy: .public)"
+        )
+        if shouldMonitor { monitor.start() } else { monitor.stop() }
     }
 
     public func clear() {

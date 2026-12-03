@@ -98,10 +98,11 @@ struct NotchReducerTests {
         var state = after(
             .show, .activity(Activity(notification: a)), .activity(Activity(notification: b)),
             .activity(Activity(notification: c)))
-        #expect(state.handle(.pointerEntered) == [.cancel(.activityEnd)])
-        _ = state.handle(.deadline(.activityEnd))
+        let recheck = NotchEffect.schedule(.activityEnd, after: NotchTiming.notificationHoverCheck)
+        #expect(state.handle(.pointerEntered) == [recheck])
+        #expect(state.handle(.deadline(.activityEnd)) == [recheck])
         #expect(state.presentation.displayedNotification?.id == a.id)
-        _ = state.handle(.withdrawNotifications([a.id, b.id]))
+        #expect(state.handle(.withdrawNotifications([a.id, b.id])) == [recheck])
         #expect(state.presentation.displayedNotification?.id == c.id)
         #expect(state.handle(.pointerExited) == [.schedule(.activityEnd, after: .seconds(5))])
         _ = state.handle(.deadline(.activityEnd))
