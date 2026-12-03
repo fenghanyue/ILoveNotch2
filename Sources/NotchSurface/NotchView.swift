@@ -12,17 +12,20 @@ public struct NotchContent {
     /// Files dropped on the notch; returns whether they were accepted.
     public var dropFiles: ([URL]) -> Bool
     public var togglePlayback: () -> Void
+    public var openNotification: (NotchNotification) -> Void
     public var openSettings: () -> Void
 
     public init(
         tab: @escaping (FeatureID) -> AnyView,
         dropFiles: @escaping ([URL]) -> Bool,
         togglePlayback: @escaping () -> Void = {},
+        openNotification: @escaping (NotchNotification) -> Void = { _ in },
         openSettings: @escaping () -> Void
     ) {
         self.tab = tab
         self.dropFiles = dropFiles
         self.togglePlayback = togglePlayback
+        self.openNotification = openNotification
         self.openSettings = openSettings
     }
 }
@@ -40,6 +43,7 @@ struct NotchView: View {
     let metrics: NotchMetrics
     let preferences: NotchPreferences
     let content: NotchContent
+    var fitPanel: (CGSize) -> Void = { _ in }
     /// Editing the tab row, right in the drawer; nil outside edit mode.
     @State var editor: TabEditor? = nil
     /// Every app as a grid, over the open tab (`AppDrawer`).
@@ -71,7 +75,9 @@ struct NotchView: View {
     var body: some View {
         let presentation = engine.state.presentation
         let resting = engine.state.restingActivity
-        let size = metrics.size(for: engine.state, expanded: preferences.expandedSize)
+        let size = metrics.size(
+            for: engine.state, expanded: preferences.expandedSize, bannerWidth: preferences.bannerWidth,
+            theme: theme.onBlack)
         let open = presentation.openTab != nil
         let outline = Self.shape(for: presentation, resting: resting != nil, on: metrics, radii: theme.radii)
         ZStack(alignment: .top) {
@@ -115,8 +121,14 @@ struct NotchView: View {
             if resting?.mediaIsPlaying == nil { engine.send(inside ? .pointerEntered : .pointerExited) }
         }
         .gesture(
-            TapGesture().onEnded { engine.send(.clicked) },
-            including: resting?.mediaIsPlaying == nil ? .all : .subviews
+            TapGesture().onEnded {
+                if let item = presentation.displayedNotification {
+                    content.openNotification(item)
+                } else {
+                    engine.send(.clicked)
+                }
+            },
+            including: resting?.mediaIsPlaying == nil && !open ? .all : .subviews
         )
         .dropDestination(for: URL.self) { urls, _ in
             justDropped = true
@@ -150,8 +162,13 @@ struct NotchView: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel("ILoveNotch")
         .accessibilityAction(named: presentation.openTab == nil ? "Open" : "Close") {
-            engine.send(presentation.openTab == nil ? .clicked : .dismiss)
+            if let item = presentation.displayedNotification {
+                content.openNotification(item)
+            } else {
+                engine.send(presentation.openTab == nil ? .clicked : .dismiss)
+            }
         }
+        .onChange(of: size, initial: true) { _, size in fitPanel(size) }
         .padding(.top, metrics.topInset)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
@@ -164,7 +181,8 @@ struct NotchView: View {
     ) -> NotchShape {
         let open = presentation.openTab != nil
         guard metrics.notch != nil else {
-            return NotchShape(topRadius: 0, bottomRadius: open ? 24 : Self.pillRadius, flushTop: false)
+            let closedRadius: CGFloat = presentation.displayedNotification == nil ? Self.pillRadius : 13
+            return NotchShape(topRadius: 0, bottomRadius: open ? 24 : closedRadius, flushTop: false)
         }
         switch presentation {
         case .expanded, .pinned, .focused:
@@ -721,7 +739,13 @@ struct NotchView: View {
     /// the title, which VoiceOver still reads.
     private func live(_ activity: Activity, ongoing: Bool = false) -> some View {
         Group {
-            if ongoing, metrics.notch != nil {
+            if let item = activity.notification {
+                ViewThatFits(in: .vertical) {
+                    notificationRow(item)
+                    ScrollView { notificationRow(item) }.id(item.id)
+                }
+                .padding(.top, metrics.notch?.height ?? 0)
+            } else if ongoing, metrics.notch != nil {
                 HStack(spacing: 0) {
                     // Nothing under the camera housing, where it couldn't be seen.
                     Color.clear.frame(width: metrics.housing.width)
@@ -742,6 +766,13 @@ struct NotchView: View {
         }
         .foregroundStyle(.themeInk)
         .accessibilityElement(children: .combine)
+    }
+
+    private func notificationRow(_ item: NotchNotification) -> some View {
+        NotificationLabel(item, compact: true)
+            .padding(.horizontal, NotchMetrics.rowPadding)
+            .padding(.vertical, 5)
+            .fixedSize(horizontal: false, vertical: true)
     }
 
     private func label(_ activity: Activity) -> some View {
@@ -768,7 +799,7 @@ struct NotchView: View {
                     Text(activity.title)
                 }
             }
-            .themeFont(.body, size: 12, weight: .medium)
+            .themeFont(.body, size: NotificationLabel.stripFontSize, weight: .medium)
             .monospacedDigit()  // numbers that change in place keep their width
             .lineLimit(1)
         }

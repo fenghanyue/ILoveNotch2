@@ -19,6 +19,7 @@ public enum IconRole: Hashable, Sendable {
 
     public var name: String {
         switch self {
+        case .feature(.notifications): "bell"
         case .feature(let feature): feature.rawValue
         case .symbol(let role): role
         case .apps: "apps"

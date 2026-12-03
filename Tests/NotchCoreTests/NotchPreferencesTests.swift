@@ -21,6 +21,23 @@ struct NotchPreferencesTests {
         #expect(!preferences.replacesVolumeDisplay && !preferences.showsAccessoryBattery)
     }
 
+    @Test func notificationOptionsPersistIncluding999AndResetToPlayerDefaults() {
+        let first = NotchPreferences(defaults: defaults)
+        #expect(first.notificationHistoryLimit == 50 && !first.removeOpenedNotifications && first.bannerWidth == nil)
+        first.setNotificationHistoryLimit(999)
+        first.setNotificationHistoryLimit(0)
+        first.removeOpenedNotifications = true
+        first.setBannerWidth(378)
+        let restored = NotchPreferences(defaults: defaults)
+        #expect(
+            restored.notificationHistoryLimit == 999 && restored.removeOpenedNotifications
+                && restored.bannerWidth == 378)
+        restored.reset()
+        #expect(
+            restored.notificationHistoryLimit == 50 && !restored.removeOpenedNotifications
+                && restored.bannerWidth == nil)
+    }
+
     @Test func choicesPersistAcrossLaunches() {
         let first = NotchPreferences(defaults: defaults)
         first.setEnabled(.media, false)
@@ -47,7 +64,7 @@ struct NotchPreferencesTests {
     @Test func unknownStoredFeaturesAreIgnored() {
         defaults.set(["notes", "a-feature-from-the-future"], forKey: "disabledFeatures")
         let disabled = NotchPreferences(defaults: defaults).disabledFeatures
-        #expect(disabled == [.notes, .home, .mirror, .prompter], "and Home, the mirror, and the prompter start off")
+        #expect(disabled == NotchPreferences.offByDefault.union([.notes]))
     }
 
     @Test func tabsMoveAndKeepTheirPlaceWhileHidden() {
