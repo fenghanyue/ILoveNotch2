@@ -48,11 +48,10 @@ struct NotificationsFeatureTests {
     }
 
     @Test func fallbackOnlyRemovesTheOpenedMessageAfterItSucceeds() async {
-        var canOpen = false
         var urls: [URL?] = []
         let inbox = NotificationInbox(preferences: preferences) { item in
             urls.append(item.appURL)
-            return canOpen
+            return urls.count == 2
         }
         preferences.removeOpenedNotifications = true
         let one = NotchNotification(app: "Messages", appURL: url, title: "Messages", body: "Hello")
@@ -61,7 +60,6 @@ struct NotificationsFeatureTests {
         inbox.record(two)
         let failed = await inbox.open(one)
         #expect(!failed && inbox.items == [two, one] && inbox.lastOpenFailure == one.id)
-        canOpen = true
         let opened = await inbox.open(one)
         #expect(opened && inbox.items == [two] && urls == [url, url])
         #expect(one.stripText == "Hello" && one.heading.isEmpty)
