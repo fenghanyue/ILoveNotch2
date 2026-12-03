@@ -158,6 +158,7 @@ extension SettingsSelection.Page {
             case .home: (feature.symbol, .indigo)
             case .usage: (feature.symbol, .purple)
             case .agents: (feature.symbol, .gray)
+            case .notifications: (feature.symbol, .red)
             }
         }
     }
@@ -187,6 +188,7 @@ extension SettingsSelection.Page {
             case .home: "Music, today, and your script at a glance, as cards that open their tabs."
             case .usage: "How much of each AI coding plan you've used."
             case .agents: "When Claude Code or Codex needs you or finishes, in the closed notch."
+            case .notifications: "Incoming macOS banners in the notch, with recent messages to read again."
             }
         }
     }

@@ -18,11 +18,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // The App Sandbox can't read other tools' sign-ins or add hooks to their settings, so the App
         // Store edition has no AI Usage or Agents. Sharing with Android, and the Sound tab's per-app
         // volume (process taps, and a private call to tell whose helper plays), ship in the GitHub build.
-        private let preferences = NotchPreferences(unavailable: [.usage, .agents, .sound])
+        private let preferences = NotchPreferences(unavailable: [.usage, .agents, .sound, .notifications])
     #else
         private let preferences = NotchPreferences()
         private let usage = UsageFeature()
         private let agents = AgentsFeature()
+        private lazy var notifications = NotificationsFeature(preferences: preferences)
         /// Quick Share with Android phones, part of the shelf.
         private let transfer = TransferFeature()
         /// The Sound tab: devices, and every app's volume.
@@ -82,7 +83,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         #else
             [
                 home, media, shelf, clipboard, calendar, tasks, notes, shortcuts, timer, network, mirror, prompter,
-                usage, agents,
+                usage, agents, notifications,
             ]
         #endif
     }
@@ -125,6 +126,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .network: return AnyView(network.view)
         case .mirror: return AnyView(mirror.view)
         case .prompter: return AnyView(prompter.view)
+        case .notifications:
+            #if APP_STORE
+                return AnyView(EmptyView())
+            #else
+                return AnyView(notifications.view)
+            #endif
         case .usage:
             #if APP_STORE
                 return AnyView(EmptyView())
@@ -167,6 +174,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .notes: return section(notes.settingsView)
         case .network: return section(network.settingsView)
         case .prompter: return section(prompter.settingsView)
+        case .notifications:
+            #if APP_STORE
+                return nil
+            #else
+                return section(notifications.settingsView)
+            #endif
         case .home, .timer, .mirror: return nil
         case .usage:
             #if APP_STORE
@@ -191,6 +204,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             tab: { [unowned self] in self.tabView(for: $0) },
             dropFiles: { [preferences, shelf] urls in preferences.isEnabled(.shelf) && shelf.add(urls) },
             togglePlayback: { [media] in media.send(.togglePlayPause) },
+            openNotification: { [weak self] item in
+                #if !APP_STORE
+                    Task { @MainActor in
+                        guard let self else { return }
+                        if !(await self.notifications.inbox.open(item)),
+                            self.notifications.inbox.lastOpenFailure == item.id
+                        {
+                            self.coordinator?.open(.notifications)
+                        }
+                    }
+                #endif
+            },
             openSettings: { [weak self] in self?.settings.show() })
         let coordinator = PanelCoordinator(preferences: preferences, content: content)
         coordinator.onPresentationsChange = { [weak self] presentations in
@@ -242,6 +267,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         battery.onActivity = { [weak coordinator] in coordinator?.broadcast(.activity($0)) }
         accessories.onActivity = { [weak coordinator] in coordinator?.broadcast(.activity($0)) }
         #if !APP_STORE
+            notifications.inbox.withdraw = { [weak coordinator] in coordinator?.broadcast(.withdrawNotifications($0)) }
+            notifications.inbox.present = { [weak coordinator] in coordinator?.showNotification($0) == true }
             usage.onActivity = { [weak coordinator] in coordinator?.broadcast(.activity($0)) }
             usage.openSettings = { [weak self] in self?.settings.show(.feature(.usage)) }
             agents.onActivity = { [weak coordinator] in coordinator?.broadcast(.activity($0)) }
@@ -359,6 +386,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // What moves while the Network tab is off isn't counted when it comes back.
         network.isEnabled = preferences.isEnabled(.network)
         #if !APP_STORE
+            if preferences.isEnabled(.notifications) {
+                notifications.refreshAccess()
+            } else {
+                notifications.clear()
+            }
             // Apps keep the volumes set in the Sound tab only while it's on, and Media borrows its
             // outputs and faders for the app that's playing.
             mixer.isEnabled = preferences.isEnabled(.sound)

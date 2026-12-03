@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 import AppKit
 import NotchCore
+import NotchTheme
 
 /// Sizes and placement of one display's notch surface. Measurements come from PUBLIC AppKit APIs
 /// (safeAreaInsets, auxiliaryTop*Area): no private frameworks. The math is pure, so tests run it
@@ -84,6 +85,12 @@ struct NotchMetrics: Equatable {
 
     var playerWidth: CGFloat { notch == nil ? housing.width : housing.width + 2 * (mediaWing + mediaFlare) }
 
+    /// A track change and a notification share one pair of edges on each display.
+    func bannerWidth(_ chosen: Int?) -> CGFloat {
+        let desired = chosen.map { CGFloat($0) } ?? playerWidth
+        return min(max(housing.width, desired), max(1, screen.width - 32))
+    }
+
     /// The open notch at the user's chosen size: never narrower than the notch plus room for the
     /// tabs, never larger than the display allows.
     func expandedSize(_ chosen: CGSize) -> CGSize {
@@ -93,13 +100,16 @@ struct NotchMetrics: Equatable {
     }
 
     func size(
-        for presentation: NotchPresentationState, expanded: CGSize = NotchPreferences.defaultExpandedSize
+        for presentation: NotchPresentationState, expanded: CGSize = NotchPreferences.defaultExpandedSize,
+        bannerWidth chosen: Int? = nil, theme: Theme = Themes.black
     ) -> CGSize {
         switch presentation {
         case .hidden, .suspended, .compact:
             compactSize
         case .hoverArmed:
             CGSize(width: housing.width + Self.hoverGrowth.width, height: housing.height + Self.hoverGrowth.height)
+        case .transient(let activity) where activity.notification != nil:
+            notificationSize(text: activity.notification?.stripText ?? "", width: bannerWidth(chosen), theme: theme)
         case .transient(let activity) where activity.level != nil:
             // A level (volume, battery) keeps to the notch's width: one row under the camera housing,
             // or inside the pill.
@@ -108,7 +118,7 @@ struct NotchMetrics: Equatable {
                 : CGSize(width: housing.width + Self.hoverGrowth.width, height: housing.height + Self.meterDepth)
         case .transient(let activity) where activity.feature == .media:
             // The title unfolds below the player. Even a long title leaves the side edges in place.
-            CGSize(width: playerWidth, height: housing.height + (notch == nil ? 0 : Self.meterDepth))
+            CGSize(width: bannerWidth(chosen), height: housing.height + (notch == nil ? 0 : Self.meterDepth))
         case .transient(let activity):
             // Its symbol and title side by side, in a row under the camera housing or inside the pill:
             // as wide as the notch, wider for a long title, up to a ceiling.
@@ -122,11 +132,29 @@ struct NotchMetrics: Equatable {
         }
     }
 
+    /// One row for a short message; wrap the actual sender and preview together under the camera.
+    private func notificationSize(text: String, width: CGFloat, theme: Theme) -> CGSize {
+        let textWidth = max(
+            1, width - 2 * Self.rowPadding - NotificationLabel.compactIconSize - NotificationLabel.compactSpacing)
+        let font = theme.nsFont(.body, size: NotificationLabel.stripFontSize, weight: .medium)
+        let bounds = (text as NSString).boundingRect(
+            with: CGSize(width: textWidth, height: .greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: [.font: font])
+        let row = max(Self.meterDepth, 10 + max(NotificationLabel.compactIconSize, ceil(bounds.height)))
+        let height = (notch?.height ?? 0) + row
+        return CGSize(width: width, height: min(height, max(Self.meterDepth, screen.height - topInset - 16)))
+    }
+
     /// The notch as `state` draws it: like `size(for:)`, but a resting notch with an ongoing activity
     /// grows a tab for it beside the camera, or shows it inside the pill, and hovered it grows a
     /// little more.
-    func size(for state: NotchState, expanded: CGSize = NotchPreferences.defaultExpandedSize) -> CGSize {
-        guard let resting = state.restingActivity else { return size(for: state.presentation, expanded: expanded) }
+    func size(
+        for state: NotchState, expanded: CGSize = NotchPreferences.defaultExpandedSize,
+        bannerWidth chosen: Int? = nil, theme: Theme = Themes.black
+    ) -> CGSize {
+        guard let resting = state.restingActivity else {
+            return size(for: state.presentation, expanded: expanded, bannerWidth: chosen, theme: theme)
+        }
         if resting.mediaIsPlaying != nil {
             return CGSize(width: playerWidth, height: housing.height)
         }
@@ -186,8 +214,11 @@ struct NotchMetrics: Equatable {
     }
 
     /// The playback button receives the pointer itself, including when it is held at the screen edge.
-    func openHoverFrame(for state: NotchState, expanded: CGSize, in panel: CGRect) -> CGRect {
-        let size = size(for: state, expanded: expanded)
+    func openHoverFrame(
+        for state: NotchState, expanded: CGSize, in panel: CGRect, bannerWidth chosen: Int? = nil,
+        theme: Theme = Themes.black
+    ) -> CGRect {
+        let size = size(for: state, expanded: expanded, bannerWidth: chosen, theme: theme)
         var frame = hoverFrame(for: size, in: panel).offsetBy(dx: offset(for: state), dy: 0)
         if state.restingActivity?.mediaIsPlaying != nil {
             frame = frame.insetBy(dx: mediaFlare, dy: 0)
@@ -197,10 +228,13 @@ struct NotchMetrics: Equatable {
     }
 
     /// The fixed panel: big enough for every state at the largest size the notch can be resized to,
-    /// with room for springy overshoot, pinned to the top and centered on the notch. The window never
-    /// moves or resizes; only the shape inside it animates.
-    var panelFrame: CGRect {
+    /// with room for springy overshoot, pinned to the top and centered on the notch. The window
+    /// grows beyond this envelope only for a banner that needs more room.
+    var panelFrame: CGRect { panelFrame(containing: .zero) }
+
+    func panelFrame(containing requiredSize: CGSize) -> CGRect {
         let largest = [
+            requiredSize,
             size(for: .hoverArmed),
             CGSize(width: housing.width + Self.activityWing * 2, height: housing.height + Self.meterDepth),
             // An ongoing tab reaches out on one side, so it needs that much room on both.

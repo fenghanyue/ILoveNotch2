@@ -24,6 +24,10 @@ ILoveNotch is local-first.
 - Replacing the macOS volume display is off until you turn it on. It asks for
   Accessibility access to catch the volume keys; ILoveNotch takes only the three
   volume keys and passes every other event through untouched.
+- The Notifications tab in the GitHub build is off by default. When enabled,
+  it uses Accessibility to read the banners macOS displays. History stays in
+  memory on your Mac, up to the limit you set (50 by default). Clearing the
+  history, turning off the tab, or quitting ILoveNotch clears those messages.
 - The Network tab sends nothing. It reads how many bytes your Mac's network
   interfaces have moved, never what the bytes were, where they went, or which
   app moved them, and keeps the totals by the hour in
