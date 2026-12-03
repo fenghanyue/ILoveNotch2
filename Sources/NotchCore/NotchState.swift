@@ -222,6 +222,8 @@ public enum NotchTiming {
     public static let hoverDwell: Duration = .milliseconds(100)
     /// How long the pointer may stray from the expanded notch before it collapses.
     public static let collapseGrace: Duration = .milliseconds(250)
+    /// How often a hovered notification checks whether the pointer is still on it.
+    static let notificationHoverCheck: Duration = .milliseconds(500)
 }
 
 /// The reducer's whole world: the presentation plus the facts it must carry across states.
@@ -323,7 +325,7 @@ public struct NotchState: Hashable, Sendable {
         case (.compact, .clicked):
             open(restingActivity?.feature ?? lastTab)
         case (.transient(let activity), .pointerEntered) where activity.notification != nil:
-            return [.cancel(.activityEnd)]
+            return [.schedule(.activityEnd, after: NotchTiming.notificationHoverCheck)]
         case (.transient(let activity), .pointerExited) where activity.notification != nil:
             return [.schedule(.activityEnd, after: activity.duration)]
         case (.transient(let activity), .pointerEntered) where !tabs.isEmpty:
@@ -362,11 +364,14 @@ public struct NotchState: Hashable, Sendable {
             waitingNotifications.removeAll { activity in activity.notification.map { ids.contains($0.id) } ?? false }
             if let item = presentation.displayedNotification, ids.contains(item.id) { return advanceNotification() }
         case (.transient(let activity), .deadline(.activityEnd)) where activity.notification != nil:
-            return pointerInside ? [] : advanceNotification()
+            if pointerInside { return [.schedule(.activityEnd, after: NotchTiming.notificationHoverCheck)] }
+            return advanceNotification()
         case (.compact, .activity(let activity)) where shows(activity),
             (.transient, .activity(let activity)) where shows(activity):
             presentation = .transient(activity)
-            return [.schedule(.activityEnd, after: activity.duration)]
+            let delay =
+                activity.notification != nil && pointerInside ? NotchTiming.notificationHoverCheck : activity.duration
+            return [.schedule(.activityEnd, after: delay)]
         case (.transient, .deadline(.activityEnd)), (.transient, .dismiss):
             presentation = .compact
 
@@ -423,7 +428,8 @@ public struct NotchState: Hashable, Sendable {
         }
         let next = waitingNotifications.removeFirst()
         presentation = .transient(next)
-        return pointerInside ? [.cancel(.activityEnd)] : [.schedule(.activityEnd, after: next.duration)]
+        let delay = pointerInside ? NotchTiming.notificationHoverCheck : next.duration
+        return [.schedule(.activityEnd, after: delay)]
     }
 
     /// A feature's activity shows while its tab is enabled; a system activity always does.

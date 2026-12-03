@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 import AppKit
 import ApplicationServices
+import NotchCore
 
 /// Observes only Notification Center's on-screen banners. The window may outlive its banner.
 @MainActor
@@ -11,6 +12,10 @@ final class NotificationBannerMonitor {
         let occurrence: UUID
         let text: NotificationBannerText
         let covered: Bool
+    }
+
+    private enum ScanTrigger: String {
+        case attachment, firstEventScan, followUpEventScan, poll
     }
 
     private var apps: NSKeyValueObservation?
@@ -27,10 +32,12 @@ final class NotificationBannerMonitor {
         apps = NSWorkspace.shared.observe(\.runningApplications) { [weak self] _, _ in
             Task { @MainActor in self?.attach() }
         }
+        Log.notifications.notice("Banner monitoring started")
         attach(baseline: true)
     }
 
     func stop() {
+        if apps != nil { Log.notifications.notice("Banner monitoring stopped") }
         apps?.invalidate()
         apps = nil
         detach()
@@ -42,7 +49,10 @@ final class NotificationBannerMonitor {
             .first?.processIdentifier
         guard process != pid else { return }
         detach()
-        guard let pid else { return }
+        guard let pid else {
+            Log.notifications.notice("Banner monitor detached from Notification Center")
+            return
+        }
         process = pid
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.2)
@@ -50,10 +60,11 @@ final class NotificationBannerMonitor {
         var created: AXObserver?
         let result = AXObserverCreate(
             pid,
-            { _, _, _, context in
+            { _, _, notification, context in
                 guard let context else { return }
                 let monitor = Unmanaged<NotificationBannerMonitor>.fromOpaque(context).takeUnretainedValue()
-                MainActor.assumeIsolated { monitor.scheduleScan() }
+                let name = notification as String
+                MainActor.assumeIsolated { monitor.scheduleScan(for: name) }
             }, &created)
         var reportsNewBanners = false
         if result == .success, let created {
@@ -63,7 +74,11 @@ final class NotificationBannerMonitor {
                 kAXUIElementDestroyedNotification, kAXFocusedWindowChangedNotification,
             ]
             let subscribed = events.filter {
-                AXObserverAddNotification(created, app, $0 as CFString, context) == .success
+                let status = AXObserverAddNotification(created, app, $0 as CFString, context)
+                Log.notifications.notice(
+                    "Banner observer registration event=\($0, privacy: .public) status=\(status.rawValue, privacy: .public)"
+                )
+                return status == .success
             }
             reportsNewBanners =
                 subscribed.contains(kAXCreatedNotification) || subscribed.contains(kAXLayoutChangedNotification)
@@ -72,13 +87,16 @@ final class NotificationBannerMonitor {
                 CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(created), .commonModes)
             }
         }
-        scan(baseline: baseline)
+        Log.notifications.notice(
+            "Banner observer attached status=\(result.rawValue, privacy: .public) polling=\(!reportsNewBanners, privacy: .public)"
+        )
+        scan(.attachment, baseline: baseline)
         if !reportsNewBanners {
             // Some versions do not publish layout or creation events. Only poll on those versions.
             fallback = Task { [weak self] in
                 while !Task.isCancelled {
                     do { try await Task.sleep(for: .seconds(1)) } catch { return }
-                    self?.scan()
+                    self?.scan(.poll)
                 }
             }
         }
@@ -99,25 +117,37 @@ final class NotificationBannerMonitor {
         process = nil
     }
 
-    private func scheduleScan() {
+    private func scheduleScan(for event: String) {
+        Log.notifications.notice(
+            "Banner accessibility event=\(event, privacy: .public) scanPending=\(self.pending != nil, privacy: .public)"
+        )
         guard application != nil, pending == nil else { return }
         pending = Task { [weak self] in
             // A newly created host can still be empty while macOS lays out its SwiftUI children.
             do { try await Task.sleep(for: .milliseconds(35)) } catch { return }
-            self?.scan()
+            self?.scan(.firstEventScan)
             do { try await Task.sleep(for: .milliseconds(160)) } catch { return }
             self?.pending = nil
-            self?.scan()
+            self?.scan(.followUpEventScan)
         }
     }
 
-    private func scan(baseline: Bool = false) {
-        guard let application, let windows = application.attribute(kAXWindowsAttribute) as? [AXUIElement] else {
+    private func scan(_ trigger: ScanTrigger, baseline: Bool = false) {
+        guard let application else { return }
+        var value: CFTypeRef?
+        let status = AXUIElementCopyAttributeValue(application, kAXWindowsAttribute as CFString, &value)
+        guard status == .success, let windows = value as? [AXUIElement] else {
+            Log.notifications.notice(
+                "Banner window list unavailable trigger=\(trigger.rawValue, privacy: .public) status=\(status.rawValue, privacy: .public)"
+            )
             return
         }
         let focused = application.attribute(kAXFocusedWindowAttribute)
         var next: [AXUIElement: VisibleBanner] = [:]
         var coveredWindows: Set<AXUIElement> = []
+        var candidates = 0
+        var readable = 0
+        var unchanged = 0
         for window in windows {
             let role = window.string(kAXSubroleAttribute)
             // The window role varies by macOS version. Only explicitly identified banner
@@ -126,17 +156,21 @@ final class NotificationBannerMonitor {
             var banners: [AXUIElement] = []
             var budget = 150
             collectBanners(in: window, depth: 0, budget: &budget, into: &banners)
+            candidates += banners.count
             var covered = dedicated && !banners.isEmpty && budget > 0
             for banner in banners {
                 guard let text = Self.read(banner) else {
                     covered = false
                     continue
                 }
+                readable += 1
                 let entry: VisibleBanner
                 if let previous = visible[banner], previous.text == text {
+                    unchanged += 1
                     entry = previous
                 } else {
                     let occurrence = UUID()
+                    if !baseline { Log.notifications.notice("New banner read") }
                     let handled = !baseline && receive?(text, { [weak self] in self?.open(occurrence) == true }) == true
                     entry = VisibleBanner(occurrence: occurrence, text: text, covered: handled)
                 }
@@ -148,6 +182,11 @@ final class NotificationBannerMonitor {
                 coveredWindows.insert(window)
                 park(window)
             }
+        }
+        if trigger != .poll || !windows.isEmpty || !visible.isEmpty {
+            Log.notifications.notice(
+                "Banner scan trigger=\(trigger.rawValue, privacy: .public) baseline=\(baseline, privacy: .public) windows=\(windows.count, privacy: .public) candidates=\(candidates, privacy: .public) readable=\(readable, privacy: .public) unchanged=\(unchanged, privacy: .public)"
+            )
         }
         visible = next
         restore(except: coveredWindows)

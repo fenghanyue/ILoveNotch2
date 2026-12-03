@@ -15,7 +15,7 @@ public struct PointerCheck: Sendable {
 }
 
 /// Runs one display's notch on the main actor: feeds events through the reducer and runs its
-/// deadline effects on cancellable one-shot timers (never a polling loop).
+/// deadline effects on cancellable one-shot timers.
 @MainActor
 @Observable
 public final class NotchEngine {
@@ -68,6 +68,9 @@ public final class NotchEngine {
             case .collapseGrace where check.isInside: return send(.pointerEntered)
             case .collapseGrace where check.isButtonDown: return send(.pointerExited)  // look again later
             case .hoverDwell where !check.isInside: return send(.pointerExited)
+            case .activityEnd
+            where state.presentation.displayedNotification != nil && state.pointerInside != check.isInside:
+                return send(check.isInside ? .pointerEntered : .pointerExited)
             default: break
             }
         }
