@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+import CoreGraphics
 import NotchCore
 import Testing
 
@@ -45,5 +46,90 @@ struct PerformanceSamplingTests {
         host.update(presentations: [.suspended], enabled: [.performance])
         #expect(!feature.isSampling)
         feature.panelDisappeared()
+    }
+}
+
+struct PerformanceLayoutTests {
+    @Test(arguments: [
+        CGSize(width: 350, height: 102),
+        CGSize(width: 350, height: 127),
+        CGSize(width: 350, height: 158),
+        CGSize(width: 396, height: 187),
+        CGSize(width: 416, height: 224),
+        CGSize(width: 511, height: 264),
+        CGSize(width: 656, height: 382),
+        CGSize(width: 676, height: 414),
+        CGSize(width: 350, height: 342),
+        CGSize(width: 656, height: 102),
+    ])
+    func fillsContentHeightAcrossExpandedSizes(size: CGSize) {
+        let standard = PerformanceLayout(fitting: size)
+        #expect(abs(standard.contentHeight - size.height) < 0.01)
+
+        let limited = PerformanceLayout(fitting: size, showsLimitedNote: true)
+        #expect(abs(limited.contentHeight - size.height) < 0.01)
+    }
+
+    @Test func compactMinimumFillsHeightAndWideShortExpandsMemoryLabels() {
+        let minimum = PerformanceLayout(fitting: CGSize(width: 350, height: 102))
+        #expect(minimum.compact)
+        #expect(minimum.processStyle == .compactStrip)
+        #expect(minimum.cardHeight >= 60)
+        #expect(minimum.showCompactFooter)
+        #expect(!minimum.showFullMemoryTitle)
+        #expect(minimum.processLimit == 3)
+
+        let wideShort = PerformanceLayout(fitting: CGSize(width: 656, height: 102))
+        #expect(wideShort.compact)
+        #expect(wideShort.showFullMemoryTitle)
+        #expect(wideShort.showFullMemoryTotal)
+    }
+
+    @Test func defaultNotchUsesRichHorizontalProcessesAndFillsHeight() {
+        let layout = PerformanceLayout(fitting: CGSize(width: 396, height: 187))
+        #expect(!layout.compact)
+        #expect(!layout.stackedCardBody)
+        #expect(layout.processStyle == .horizontalRow)
+        #expect(layout.richHorizontalCards)
+        #expect(layout.processLimit == 3)
+        #expect(layout.cardHeight > 118)
+        #expect(abs(layout.contentHeight - 187) < 0.01)
+    }
+
+    @Test func narrowTallNotchStacksCardBodyInsteadOfForcingCompact() {
+        let layout = PerformanceLayout(fitting: CGSize(width: 350, height: 342))
+        #expect(!layout.compact)
+        #expect(layout.stackedCardBody)
+        #expect(layout.processStyle == .verticalList)
+        #expect(layout.processLimit >= 5)
+        #expect(layout.ringSize >= 38)
+        #expect(layout.trendHeight >= 22)
+    }
+
+    @Test func largerNotchesScaleCardsAndRevealMoreProcesses() {
+        let regular = PerformanceLayout(fitting: CGSize(width: 396, height: 187))
+        let tall = PerformanceLayout(fitting: CGSize(width: 511, height: 264))
+        let maxNotch = PerformanceLayout(fitting: CGSize(width: 656, height: 382))
+        let maxNotchless = PerformanceLayout(fitting: CGSize(width: 676, height: 414))
+
+        #expect(tall.processStyle == .verticalList)
+        #expect(maxNotch.cardHeight > regular.cardHeight)
+        #expect(maxNotch.ringSize > regular.ringSize)
+        #expect(maxNotch.trendHeight > regular.trendHeight)
+        #expect(maxNotch.titleSize > regular.titleSize)
+        #expect(maxNotch.processLimit > tall.processLimit)
+        #expect(maxNotchless.processLimit == PerformanceSampler.maxRankedProcesses)
+    }
+
+    @Test func limitedNoteReservesHeightWithoutOverflowingVerticalList() {
+        let layout = PerformanceLayout(fitting: CGSize(width: 451, height: 212), showsLimitedNote: true)
+        #expect(!layout.compact)
+        #expect(layout.processStyle == .verticalList)
+        #expect(layout.limitedNoteHeight > 0)
+        let rowsHeight =
+            CGFloat(layout.processLimit) * layout.processRowHeight
+            + CGFloat(layout.processLimit - 1) * layout.processRowGap
+        let usedList = layout.processHeaderHeight + layout.processHeaderGap + rowsHeight + layout.limitedNoteHeight
+        #expect(usedList <= layout.processSectionHeight + 0.01)
     }
 }
