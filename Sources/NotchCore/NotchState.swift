@@ -194,6 +194,8 @@ public enum NotchEvent: Hashable, Sendable {
     case dropped
     case activity(Activity)
     case withdrawNotifications(Set<UUID>)
+    /// The displayed notification reached its maximum on-screen duration.
+    case expireNotification
     /// The activity the resting notch shows until it's replaced or cleared (nil).
     case setOngoing(Activity?)
     /// The enabled features changed, in tab order.
@@ -226,6 +228,12 @@ public enum NotchTiming {
     public static let collapseGrace: Duration = .milliseconds(250)
     /// How often a hovered notification checks whether the pointer is still on it.
     static let notificationHoverCheck: Duration = .milliseconds(500)
+    /// How long a notification stays after the pointer leaves an active hover.
+    static let notificationHoverExit: Duration = .seconds(2)
+    /// Maximum time a single notification stays on screen, including hover and exit grace.
+    static let notificationMaxDuration: Duration = .seconds(15)
+    /// Minimum cursor movement in points before a covered stationary pointer activates hover.
+    static let notificationHoverActivationDistance: Double = 4
 }
 
 /// The reducer's whole world: the presentation plus the facts it must carry across states.
@@ -239,6 +247,8 @@ public struct NotchState: Hashable, Sendable {
     public private(set) var suspensions: Set<SuspendReason> = []
     /// Kept in every state so a late collapse deadline can't close a notch the pointer is on.
     public private(set) var pointerInside = false
+    /// Whether the user has actively hovered the notification card currently on screen.
+    public private(set) var notificationHoverActive = false
     /// Shown by the resting notch instead of hiding behind the camera housing, while its feature
     /// is enabled. One-shot activities show over it.
     public private(set) var ongoing: Activity?
@@ -265,6 +275,9 @@ public struct NotchState: Hashable, Sendable {
         var effects = transition(on: event)
         if !waitingNotifications.isEmpty, presentation.deadline != .activityEnd {
             waitingNotifications.removeAll()
+        }
+        if presentation.displayedNotification == nil {
+            notificationHoverActive = false
         }
         // Leaving a state cancels the deadline it owned, so at most one deadline is ever pending.
         if let owned = before.deadline, owned != presentation.deadline, event != .deadline(owned) {
@@ -327,9 +340,12 @@ public struct NotchState: Hashable, Sendable {
         case (.compact, .clicked):
             open(restingActivity?.feature ?? lastTab)
         case (.transient(let activity), .pointerEntered) where activity.notification != nil:
+            notificationHoverActive = true
             return [.schedule(.activityEnd, after: NotchTiming.notificationHoverCheck)]
         case (.transient(let activity), .pointerExited) where activity.notification != nil:
-            return [.schedule(.activityEnd, after: activity.duration)]
+            guard notificationHoverActive else { return [] }
+            notificationHoverActive = false
+            return [.schedule(.activityEnd, after: NotchTiming.notificationHoverExit)]
         case (.transient(let activity), .pointerEntered) where !tabs.isEmpty:
             // Hovering a live activity opens the feature that raised it, or the last tab for a
             // system activity.
@@ -365,15 +381,18 @@ public struct NotchState: Hashable, Sendable {
         case (_, .withdrawNotifications(let ids)):
             waitingNotifications.removeAll { activity in activity.notification.map { ids.contains($0.id) } ?? false }
             if let item = presentation.displayedNotification, ids.contains(item.id) { return advanceNotification() }
+        case (.transient(let activity), .expireNotification) where activity.notification != nil:
+            return advanceNotification()
         case (.transient(let activity), .deadline(.activityEnd)) where activity.notification != nil:
-            if pointerInside { return [.schedule(.activityEnd, after: NotchTiming.notificationHoverCheck)] }
+            if notificationHoverActive {
+                return [.schedule(.activityEnd, after: NotchTiming.notificationHoverCheck)]
+            }
             return advanceNotification()
         case (.compact, .activity(let activity)) where shows(activity),
             (.transient, .activity(let activity)) where shows(activity):
             presentation = .transient(activity)
-            let delay =
-                activity.notification != nil && pointerInside ? NotchTiming.notificationHoverCheck : activity.duration
-            return [.schedule(.activityEnd, after: delay)]
+            notificationHoverActive = false
+            return [.schedule(.activityEnd, after: activity.duration)]
         case (.transient, .deadline(.activityEnd)), (.transient, .dismiss):
             presentation = .compact
 
@@ -424,14 +443,14 @@ public struct NotchState: Hashable, Sendable {
     }
 
     private mutating func advanceNotification() -> [NotchEffect] {
+        notificationHoverActive = false
         guard !waitingNotifications.isEmpty else {
             presentation = .compact
             return []
         }
         let next = waitingNotifications.removeFirst()
         presentation = .transient(next)
-        let delay = pointerInside ? NotchTiming.notificationHoverCheck : next.duration
-        return [.schedule(.activityEnd, after: delay)]
+        return [.schedule(.activityEnd, after: next.duration)]
     }
 
     /// A feature's activity shows while its tab is enabled; a system activity always does.

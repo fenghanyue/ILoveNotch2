@@ -39,9 +39,11 @@ final class NotchController {
         panel.onCancel = { [weak self] in self?.engine.send(.dismiss) }
         engine.onPresentationChange = { [weak self] old, new in self?.render(from: old, to: new) }
         engine.pointerCheck = { [weak self] in
-            PointerCheck(
-                isInside: self?.notchFrame().contains(NSEvent.mouseLocation) ?? false,
-                isButtonDown: NSEvent.pressedMouseButtons != 0)
+            let location = NSEvent.mouseLocation
+            return PointerCheck(
+                isInside: self?.notchFrame().contains(location) ?? false,
+                isButtonDown: NSEvent.pressedMouseButtons != 0,
+                location: location)
         }
 
         // The panel only becomes key for text entry, so key status is the focused state.
