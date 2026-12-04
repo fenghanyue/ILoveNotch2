@@ -11,6 +11,56 @@ struct NotificationsFeatureTests {
         defaults: UserDefaults(suiteName: "NotificationsFeatureTests.\(UUID())")!)
     private let url = URL(fileURLWithPath: "/Applications/Messages.app")
 
+    @Test func bannerMonitorKeepsItsProcessUntilExitAndRetriesDiscovery() async throws {
+        @MainActor final class Lookup {
+            var candidate: Int32?
+            var attempts: [Int32?] = []
+        }
+
+        func startSleeper() throws -> Process {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/bin/sleep")
+            process.arguments = ["30"]
+            try process.run()
+            return process
+        }
+
+        let first = try startSleeper()
+        defer { if first.isRunning { first.terminate() } }
+        let replacement = try startSleeper()
+        defer { if replacement.isRunning { replacement.terminate() } }
+        let firstPID = first.processIdentifier
+        let replacementPID = replacement.processIdentifier
+        let lookup = Lookup()
+        lookup.candidate = firstPID
+        let monitor = NotificationBannerMonitor {
+            lookup.attempts.append(lookup.candidate)
+            return lookup.candidate
+        }
+        defer { monitor.stop() }
+
+        monitor.start()
+        lookup.candidate = nil
+        try await Task.sleep(for: .milliseconds(650))
+        #expect(lookup.attempts == [firstPID])
+
+        first.terminate()
+        #expect(await eventually(within: .seconds(5)) { lookup.attempts.count >= 2 })
+        #expect(lookup.attempts.dropFirst().contains(nil))
+
+        lookup.candidate = replacementPID
+        #expect(await eventually(within: .seconds(5)) { lookup.attempts.contains(replacementPID) })
+
+        let countBeforeExit = lookup.attempts.count
+        lookup.candidate = nil
+        replacement.terminate()
+        #expect(await eventually(within: .seconds(5)) { lookup.attempts.count > countBeforeExit })
+        monitor.stop()
+        let countAfterStop = lookup.attempts.count
+        try await Task.sleep(for: .milliseconds(650))
+        #expect(lookup.attempts.count == countAfterStop)
+    }
+
     @Test func newestMessagesSurviveOverflowAndChangingTheLimit() {
         let inbox = NotificationInbox(preferences: preferences) { _ in false }
         for i in 0...50 {

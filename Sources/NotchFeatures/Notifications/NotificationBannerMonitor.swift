@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 import AppKit
 import ApplicationServices
+import Dispatch
 import NotchCore
 
 /// Observes only Notification Center's on-screen banners. The window may outlive its banner.
@@ -18,8 +19,11 @@ final class NotificationBannerMonitor {
         case attachment, firstEventScan, followUpEventScan, poll
     }
 
-    private var apps: NSKeyValueObservation?
+    private let findNotificationCenter: @MainActor () -> pid_t?
+    private var isMonitoring = false
     private var process: pid_t?
+    private var processExit: (any DispatchSourceProcess)?
+    private var reconnect: Task<Void, Never>?
     private var application: AXUIElement?
     private var observer: AXObserver?
     private var pending: Task<Void, Never>?
@@ -27,33 +31,49 @@ final class NotificationBannerMonitor {
     private var visible: [AXUIElement: VisibleBanner] = [:]
     private var parked: [AXUIElement: (original: CGPoint, destination: CGPoint)] = [:]
 
-    func start() {
-        guard apps == nil else { return }
-        apps = NSWorkspace.shared.observe(\.runningApplications) { [weak self] _, _ in
-            Task { @MainActor in self?.attach() }
+    init(
+        findNotificationCenter: @escaping @MainActor () -> pid_t? = {
+            NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.notificationcenterui")
+                .first { !$0.isTerminated }?.processIdentifier
         }
+    ) {
+        self.findNotificationCenter = findNotificationCenter
+    }
+
+    func start() {
+        guard !isMonitoring else { return }
+        isMonitoring = true
         Log.notifications.notice("Banner monitoring started")
         attach(baseline: true)
     }
 
     func stop() {
-        if apps != nil { Log.notifications.notice("Banner monitoring stopped") }
-        apps?.invalidate()
-        apps = nil
+        guard isMonitoring else { return }
+        Log.notifications.notice("Banner monitoring stopped")
+        isMonitoring = false
+        reconnect?.cancel()
+        reconnect = nil
         detach()
     }
 
     private func attach(baseline: Bool = false) {
-        guard apps != nil else { return }
-        let pid = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.notificationcenterui")
-            .first?.processIdentifier
-        guard process != pid else { return }
-        detach()
-        guard let pid else {
-            Log.notifications.notice("Banner monitor detached from Notification Center")
+        guard isMonitoring, process == nil else { return }
+        guard let pid = findNotificationCenter() else {
+            scheduleReconnect()
             return
         }
         process = pid
+        let exitSource = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: .main)
+        exitSource.setEventHandler { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.process == pid else { return }
+                Log.notifications.notice("Banner monitor detached from Notification Center")
+                self.detach()
+                self.scheduleReconnect()
+            }
+        }
+        processExit = exitSource
+        exitSource.activate()
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.2)
         application = app
@@ -102,7 +122,19 @@ final class NotificationBannerMonitor {
         }
     }
 
+    private func scheduleReconnect() {
+        guard reconnect == nil else { return }
+        reconnect = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+            guard !Task.isCancelled, let self else { return }
+            reconnect = nil
+            attach()
+        }
+    }
+
     private func detach() {
+        processExit?.cancel()
+        processExit = nil
         pending?.cancel()
         pending = nil
         fallback?.cancel()
