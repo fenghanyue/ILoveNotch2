@@ -764,14 +764,11 @@ struct NotchView: View {
     private func notificationCard(_ item: NotchNotification) -> some View {
         let topOffset = metrics.notch?.height ?? 0
         return ZStack(alignment: .topTrailing) {
-            ViewThatFits(in: .vertical) {
-                notificationRow(item)
-                ScrollView { notificationRow(item) }.id(item.id)
-            }
-            .padding(.top, topOffset)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            .contentShape(Rectangle())
-            .onTapGesture { content.openNotification(item) }
+            notificationRow(item)
+                .padding(.top, topOffset)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                .contentShape(Rectangle())
+                .onTapGesture { content.openNotification(item) }
 
             if engine.state.notificationHoverActive {
                 NotificationCloseButton { engine.send(.dismiss) }

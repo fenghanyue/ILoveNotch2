@@ -9,6 +9,7 @@ public struct NotificationLabel: View {
     public nonisolated static let compactIconSize: CGFloat = 16
     public nonisolated static let compactSpacing: CGFloat = 6
     public nonisolated static let stripFontSize: CGFloat = 12
+    public nonisolated static let compactLineLimit = 5
 
     public init(_ item: NotchNotification, compact: Bool = false) {
         self.item = item
@@ -31,6 +32,8 @@ public struct NotificationLabel: View {
                 Text(verbatim: item.stripText)
                     .themeFont(.body, size: Self.stripFontSize, weight: .medium)
                     .monospacedDigit()
+                    .lineLimit(Self.compactLineLimit)
+                    .truncationMode(.tail)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
             } else {
