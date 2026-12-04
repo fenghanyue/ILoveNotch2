@@ -1,0 +1,75 @@
+name: Build notification test DMG
+
+on:
+  push:
+    branches: [test/notification-inbox-dmg]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-26-intel
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Set up XcodeGen
+        run: |
+          xcodebuild -version
+          brew install xcodegen
+
+      - name: Test notification history, interaction, and layout
+        run: swift test --no-parallel --filter 'NotificationBannerTextTests|NotificationsFeatureTests|NotchPreferencesTests|NotchReducerTests|NotchMetricsTests|ThemeTests|compactPlaybackWrapsBothIcons'
+
+      - name: Build the universal app and verify the disk image
+        run: scripts/build-notification-dmg.command dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: notification-test-dmg
+          path: dist/
+          if-no-files-found: error
+          overwrite: true
+
+  startup:
+    needs: build
+    strategy:
+      matrix:
+        os: [macos-15, macos-26-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: notification-test-dmg
+          path: dist
+      - name: Install and launch the packaged app
+        run: |
+          cd dist
+          shasum -a 256 -c SHA256SUMS
+          mount="$RUNNER_TEMP/mounted-dmg"
+          mkdir "$mount"
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount" ILoveNotch-Notifications.dmg
+          app="$RUNNER_TEMP/Installed/ILoveNotch.app"
+          mkdir -p "$(dirname "$app")"
+          ditto "$mount/ILoveNotch.app" "$app"
+          hdiutil detach "$mount"
+          codesign --verify --deep --strict "$app"
+          binary="$app/Contents/MacOS/ILoveNotch"
+          # Sonoma refuses to load a third-party framework with a different Team ID at launch.
+          dependencies="$(otool -arch all -L "$binary")"
+          if [[ "$dependencies" == *Sparkle.framework* || -e "$app/Contents/Frameworks/Sparkle.framework" ]]; then
+            echo 'The locally signed build must launch without Sparkle.'
+            exit 1
+          fi
+          open -g "$app"
+          sleep 5
+          pid="$(pgrep -x ILoveNotch)"
+          open -g -a "$app" 'ilovenotch://show?title=Startup%20test'
+          sleep 3
+          kill -0 "$pid"

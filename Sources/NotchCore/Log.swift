@@ -14,6 +14,8 @@ public enum Log {
     public static let state = Logger(subsystem: subsystem, category: "state")
     /// Feature lifecycle changes.
     public static let features = Logger(subsystem: subsystem, category: "features")
+    /// Notification listener, recognition, and inbox status.
+    public static let notifications = Logger(subsystem: subsystem, category: "notifications")
     /// Panel and display work.
     public static let surface = Logger(subsystem: subsystem, category: "surface")
     /// Per-app volume: which apps play, and their taps.

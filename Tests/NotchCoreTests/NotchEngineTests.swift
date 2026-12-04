@@ -68,6 +68,30 @@ struct NotchEngineTests {
         #expect(engine.pendingDeadlines.isEmpty)
     }
 
+    @Test func aMissedNotificationExitRestartsTheDismissalTimer() {
+        let engine = NotchEngine()
+        let item = NotchNotification(app: "Mail", title: "Test", body: "")
+        engine.pointerCheck = { PointerCheck(isInside: true, isButtonDown: false) }
+        engine.send(.show)
+        engine.send(.activity(Activity(notification: item)))
+        engine.send(.pointerEntered)
+        #expect(engine.pendingDeadlines == [.activityEnd])
+
+        engine.fire(.activityEnd)
+        #expect(engine.state.presentation.displayedNotification == item)
+        #expect(engine.pendingDeadlines == [.activityEnd])
+
+        engine.pointerCheck = { PointerCheck(isInside: false, isButtonDown: false) }
+        engine.fire(.activityEnd)
+        #expect(!engine.state.pointerInside)
+        #expect(engine.state.presentation.displayedNotification == item)
+        #expect(engine.pendingDeadlines == [.activityEnd])
+
+        engine.fire(.activityEnd)
+        #expect(engine.state.presentation == .compact)
+        #expect(engine.pendingDeadlines.isEmpty)
+    }
+
     @Test func anInjectedDeadlineConsumesItsTimer() {
         let engine = NotchEngine()
         engine.send(.show)

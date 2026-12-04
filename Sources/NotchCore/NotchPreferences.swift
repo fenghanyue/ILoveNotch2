@@ -148,6 +148,28 @@ public final class NotchPreferences {
         themeGlows[themeID] = min(max(strength, 0), 1)
     }
 
+    public var removeOpenedNotifications: Bool {
+        didSet { defaults.set(removeOpenedNotifications, forKey: Key.removeOpenedNotifications) }
+    }
+
+    public private(set) var notificationHistoryLimit: Int {
+        didSet { defaults.set(notificationHistoryLimit, forKey: Key.notificationHistoryLimit) }
+    }
+
+    public func setNotificationHistoryLimit(_ limit: Int) {
+        if limit > 0 { notificationHistoryLimit = limit }
+    }
+
+    /// A nil width follows the compact player's width on each display.
+    public private(set) var bannerWidth: Int? {
+        didSet { defaults.set(bannerWidth, forKey: Key.bannerWidth) }
+    }
+
+    public func setBannerWidth(_ width: Int?) {
+        if let width, width < 1 { return }
+        bannerWidth = width
+    }
+
     /// A live activity when the volume changes or mutes.
     public var showsVolume: Bool {
         didSet { defaults.set(showsVolume, forKey: Key.showsVolume) }
@@ -218,7 +240,9 @@ public final class NotchPreferences {
     /// Features that start off, like the camera mirror and the prompter's microphone: turning those
     /// on is the user's call. Home, a glance at other tabs, joins a row people already arranged only
     /// when they ask.
-    public nonisolated static let offByDefault: Set<FeatureID> = [.home, .mirror, .prompter, .performance]
+    public nonisolated static let offByDefault: Set<FeatureID> = [
+        .home, .mirror, .prompter, .performance, .notifications,
+    ]
 
     @ObservationIgnored private let defaults: UserDefaults
     /// Features this build can offer, in tab order. The App Store edition leaves out the ones the
@@ -250,6 +274,11 @@ public final class NotchPreferences {
         themeID = defaults.string(forKey: Key.theme) ?? Self.defaultThemeID
         themeAccents = defaults.dictionary(forKey: Key.themeAccents) as? [String: String] ?? [:]
         themeGlows = defaults.dictionary(forKey: Key.themeGlows) as? [String: Double] ?? [:]
+        removeOpenedNotifications = defaults.bool(forKey: Key.removeOpenedNotifications)
+        let limit = defaults.integer(forKey: Key.notificationHistoryLimit)
+        notificationHistoryLimit = limit > 0 ? limit : NotchNotification.defaultHistoryLimit
+        let width = defaults.integer(forKey: Key.bannerWidth)
+        bannerWidth = width > 0 ? width : nil
         showsVolume = defaults.object(forKey: Key.showsVolume) as? Bool ?? true
         showsBattery = defaults.object(forKey: Key.showsBattery) as? Bool ?? true
         replacesVolumeDisplay = defaults.bool(forKey: Key.replacesVolumeDisplay)
@@ -336,6 +365,9 @@ public final class NotchPreferences {
         themeAccents = [:]
         themeGlows = [:]
         expandedSize = Self.defaultExpandedSize
+        removeOpenedNotifications = false
+        notificationHistoryLimit = NotchNotification.defaultHistoryLimit
+        bannerWidth = nil
         showsVolume = true
         showsBattery = true
         replacesVolumeDisplay = false
@@ -356,6 +388,9 @@ public final class NotchPreferences {
         static let themeAccents = "themeAccents"
         static let themeGlows = "themeGlows"
         static let expandedSize = "expandedSize"
+        static let removeOpenedNotifications = "removeOpenedNotifications"
+        static let notificationHistoryLimit = "notificationHistoryLimit"
+        static let bannerWidth = "bannerWidth"
         static let showsVolume = "showsVolume"
         static let showsBattery = "showsBattery"
         static let replacesVolumeDisplay = "replacesVolumeDisplay"

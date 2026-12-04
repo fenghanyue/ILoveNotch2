@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 import AppKit
 import NotchCore
+import NotchTheme
 import SwiftUI
 
 /// One display's notch: owns its engine and fixed panel, turns AppKit input into engine events,
@@ -27,7 +28,13 @@ final class NotchController {
         metrics = NotchMetrics(screen: screen, standIn: standIn)
         self.preferences = preferences
         panel = NotchWindow(frame: metrics.panelFrame)
-        let view = NotchView(engine: engine, metrics: metrics, preferences: preferences, content: content)
+        let view = NotchView(
+            engine: engine, metrics: metrics, preferences: preferences, content: content,
+            fitPanel: { [weak self] size in
+                guard let self else { return }
+                let frame = metrics.panelFrame(containing: size)
+                if panel.frame != frame { panel.setFrame(frame, display: true) }
+            })
         panel.contentView = NotchHostingView(rootView: view)
         panel.onCancel = { [weak self] in self?.engine.send(.dismiss) }
         engine.onPresentationChange = { [weak self] old, new in self?.render(from: old, to: new) }
@@ -105,11 +112,14 @@ final class NotchController {
 
     /// Where a hover opens or keeps open the notch, in screen coordinates.
     private func notchFrame() -> CGRect {
-        metrics.openHoverFrame(for: engine.state, expanded: preferences.expandedSize, in: panel.frame)
+        metrics.openHoverFrame(
+            for: engine.state, expanded: preferences.expandedSize, in: panel.frame,
+            bannerWidth: preferences.bannerWidth,
+            theme: Themes.theme(preferences.themeID).onBlack)
     }
 
     private func handleScroll(_ event: NSEvent) {
-        guard event.window === panel else { return }
+        guard event.window === panel, engine.state.presentation.displayedNotification == nil else { return }
         switch engine.state.presentation {
         case .compact, .hoverArmed, .transient:
             // With natural scrolling the delta follows the fingers; otherwise it's inverted.

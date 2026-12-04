@@ -50,6 +50,27 @@ public final class PanelCoordinator {
         for controller in controllers { controller.engine.send(event) }
     }
 
+    /// One copy across all displays. An open inbox already shows the new entry; an editor or a
+    /// suspended notch leaves presentation to macOS.
+    public func showNotification(_ item: NotchNotification) -> Bool {
+        guard preferences.isEnabled(.notifications) else { return false }
+        if presentations.contains(where: { $0.openTab == .notifications }) { return true }
+        let showingCard = controllers.first {
+            if case .transient(let activity) = $0.engine.state.presentation { return activity.notification != nil }
+            return false
+        }
+        guard let target = showingCard ?? controllerUnderPointer, target.engine.state.tabs.contains(.notifications)
+        else {
+            return false
+        }
+        switch target.engine.state.presentation {
+        case .compact, .transient:
+            target.engine.send(.activity(Activity(notification: item)))
+            return true
+        default: return false
+        }
+    }
+
     /// Opens `tab` on every notch, as if the user had chosen it.
     public func open(_ tab: FeatureID) {
         broadcast(.selectTab(tab))

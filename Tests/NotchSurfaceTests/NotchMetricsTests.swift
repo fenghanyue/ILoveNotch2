@@ -53,7 +53,28 @@ struct NotchMetricsTests {
         }
     }
 
-    /// Its symbol and title side by side, like a level's row: under the camera, or inside the pill.
+    @Test(arguments: displays)
+    func notificationsUseTrackWidthAndGrowOnlyWhenTextWraps(metrics: NotchMetrics) {
+        for width: Int? in [nil, 320, 450] {
+            func size(_ text: String) -> CGSize {
+                let item = NotchNotification(
+                    app: "Messages", appURL: URL(fileURLWithPath: "/Messages.app"), title: "Li", body: text)
+                return metrics.size(for: .transient(Activity(notification: item)), bannerWidth: width)
+            }
+            let short = size("三点见")
+            let songSize = metrics.size(for: .transient(song), bannerWidth: width)
+            #expect(short.width == songSize.width)
+            #expect(short.height == size("").height)
+            let four = size("一\n二\n三\n四")
+            let eight = size("一\n二\n三\n四\n五\n六\n七\n八")
+            #expect(four.width == short.width && four.height > short.height && eight.height > four.height)
+            let huge = size(String(repeating: "超长通知，", count: 1500))
+            #expect(huge.width == short.width && huge.height > eight.height)
+            #expect(huge.height + metrics.topInset <= metrics.screen.height)
+            #expect(metrics.panelFrame(containing: huge).height >= huge.height + metrics.topInset)
+        }
+    }
+
     @Test(arguments: displays)
     func aLiveActivityKeepsItsSymbolAndTitleTogether(metrics: NotchMetrics) {
         var reminder = Activity(feature: .calendar, symbol: "calendar", title: "Lunch", duration: .seconds(2))

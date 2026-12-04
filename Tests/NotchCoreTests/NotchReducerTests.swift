@@ -73,6 +73,63 @@ struct NotchReducerTests {
         #expect(state.presentation == .compact)
     }
 
+    @Test func notificationsQueueInArrivalOrderThenReturnToThePlayer() {
+        let makeCard = { Activity(notification: NotchNotification(app: "Mail", title: "同一标题", body: "相同正文")) }
+        let first = makeCard()
+        let second = makeCard()
+        let third = makeCard()
+        var state = after(.show, .setOngoing(song), .activity(first))
+        #expect(state.handle(.activity(second)).isEmpty)
+        #expect(state.handle(.activity(third)).isEmpty)
+        _ = state.handle(.activity(song))
+        #expect(state.presentation == .transient(first))
+        for item in [second, third] {
+            #expect(state.handle(.deadline(.activityEnd)) == [.schedule(.activityEnd, after: .seconds(5))])
+            #expect(state.presentation == .transient(item))
+        }
+        _ = state.handle(.deadline(.activityEnd))
+        #expect(state.restingActivity == song)
+    }
+
+    @Test func hoveringKeepsTheBannerClickableAndEvictionSkipsJustTheRemovedCards() {
+        let a = NotchNotification(app: "Mail", title: "A", body: "")
+        let b = NotchNotification(app: "Mail", title: "B", body: "")
+        let c = NotchNotification(app: "Mail", title: "C", body: "")
+        var state = after(
+            .show, .activity(Activity(notification: a)), .activity(Activity(notification: b)),
+            .activity(Activity(notification: c)))
+        let recheck = NotchEffect.schedule(.activityEnd, after: NotchTiming.notificationHoverCheck)
+        #expect(state.handle(.pointerEntered) == [recheck])
+        #expect(state.handle(.deadline(.activityEnd)) == [recheck])
+        #expect(state.presentation.displayedNotification?.id == a.id)
+        #expect(state.handle(.withdrawNotifications([a.id, b.id])) == [recheck])
+        #expect(state.presentation.displayedNotification?.id == c.id)
+        #expect(state.handle(.pointerExited) == [.schedule(.activityEnd, after: .seconds(5))])
+        _ = state.handle(.deadline(.activityEnd))
+        #expect(state.presentation == .compact)
+    }
+
+    @Test func openingDisablingOrSuspendingTheInboxDiscardsPendingCards() {
+        let first = Activity(notification: NotchNotification(app: "Mail", title: "Private subject", body: "Secret"))
+        let next = Activity(notification: NotchNotification(app: "Mail", title: "Later", body: ""))
+        let pending = after(.show, .activity(first), .activity(next))
+        var opened = pending
+        _ = opened.handle(.clicked)
+        #expect(opened.presentation == .expanded(tab: .notifications))
+        for event in [NotchEvent.dismiss, .suspend(.screenLocked), .setTabs([.media])] {
+            var state = pending
+            _ = state.handle(event)
+            _ = state.handle(.resume(.screenLocked))
+            _ = state.handle(.setTabs(FeatureID.allCases))
+            _ = state.handle(.activity(first))
+            _ = state.handle(.deadline(.activityEnd))
+            #expect(state.presentation == .compact)
+        }
+        for log in [String(describing: NotchEvent.activity(first)), String(describing: pending.presentation)] {
+            #expect(!log.contains("Private subject") && !log.contains("Secret"))
+        }
+    }
+
     @Test func clickingExpandsWithoutWaiting() {
         #expect(after(.show, .clicked).presentation == .expanded(tab: .media))
         var state = after(.show, .pointerEntered)

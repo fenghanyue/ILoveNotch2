@@ -4,7 +4,7 @@ import Foundation
 /// A feature that can own the expanded notch.
 public enum FeatureID: String, CaseIterable, Hashable, Sendable {
     case home, media, sound, shelf, clipboard, calendar, tasks, notes, shortcuts, timer, network, mirror, prompter,
-        usage, agents, performance
+        usage, agents, performance, notifications
 
     /// What the Home tab glances at: they run in full while it's open, as if their own tab were.
     public static let onHome: Set<FeatureID> = [.media, .calendar, .tasks, .usage]
@@ -30,6 +30,7 @@ public enum FeatureID: String, CaseIterable, Hashable, Sendable {
         case .usage: "gauge.with.needle"
         case .agents: "apple.terminal"
         case .performance: "waveform.path.ecg.rectangle"
+        case .notifications: "bell"
         }
     }
 
@@ -57,13 +58,14 @@ public enum FeatureID: String, CaseIterable, Hashable, Sendable {
         case .usage: "AI Usage"
         case .agents: "Agents"
         case .performance: "Performance"
+        case .notifications: "Notifications"
         }
     }
 }
 
 /// A live activity shown on the compact notch: one-shot, such as a track change, a file drop, or
 /// the volume changing, or ongoing, such as a meeting about to start, until its feature clears it.
-public struct Activity: Hashable, Sendable {
+public struct Activity: Hashable, Sendable, CustomDebugStringConvertible {
     /// The tab that raised it, which opens when it's hovered or clicked. Nil for a system activity,
     /// such as volume or battery, that belongs to no tab and shows whatever tabs are enabled.
     public var feature: FeatureID?
@@ -81,6 +83,16 @@ public struct Activity: Hashable, Sendable {
     public var artwork: Data?
     /// Present only for the compact media controls. Track-change announcements use the regular live activity.
     public var mediaIsPlaying: Bool?
+    /// Present for a notification card that opens the corresponding inbox.
+    public private(set) var notification: NotchNotification?
+
+    // Events and presentations appear in public signposts. Keep their payloads out of diagnostics.
+    public var debugDescription: String { "Activity(\(feature?.rawValue ?? "system"))" }
+
+    public init(notification: NotchNotification) {
+        self.init(feature: .notifications, symbol: "bell", title: notification.heading, duration: .seconds(5))
+        self.notification = notification
+    }
 
     public init(
         feature: FeatureID?, symbol: String, title: String, level: Double? = nil, duration: Duration,
@@ -135,6 +147,11 @@ public enum NotchPresentationState: Hashable, Sendable {
         }
     }
 
+    public var displayedNotification: NotchNotification? {
+        if case .transient(let activity) = self { return activity.notification }
+        return nil
+    }
+
     /// Whether the notch stays open when the pointer leaves or the user clicks elsewhere.
     public var isPinned: Bool {
         switch self {
@@ -176,6 +193,7 @@ public enum NotchEvent: Hashable, Sendable {
     /// Files were dropped on the notch.
     case dropped
     case activity(Activity)
+    case withdrawNotifications(Set<UUID>)
     /// The activity the resting notch shows until it's replaced or cleared (nil).
     case setOngoing(Activity?)
     /// The enabled features changed, in tab order.
@@ -206,6 +224,8 @@ public enum NotchTiming {
     public static let hoverDwell: Duration = .milliseconds(100)
     /// How long the pointer may stray from the expanded notch before it collapses.
     public static let collapseGrace: Duration = .milliseconds(250)
+    /// How often a hovered notification checks whether the pointer is still on it.
+    static let notificationHoverCheck: Duration = .milliseconds(500)
 }
 
 /// The reducer's whole world: the presentation plus the facts it must carry across states.
@@ -222,6 +242,7 @@ public struct NotchState: Hashable, Sendable {
     /// Shown by the resting notch instead of hiding behind the camera housing, while its feature
     /// is enabled. One-shot activities show over it.
     public private(set) var ongoing: Activity?
+    private var waitingNotifications: [Activity] = []
 
     public init() {}
 
@@ -242,6 +263,9 @@ public struct NotchState: Hashable, Sendable {
         }
         let before = presentation
         var effects = transition(on: event)
+        if !waitingNotifications.isEmpty, presentation.deadline != .activityEnd {
+            waitingNotifications.removeAll()
+        }
         // Leaving a state cancels the deadline it owned, so at most one deadline is ever pending.
         if let owned = before.deadline, owned != presentation.deadline, event != .deadline(owned) {
             effects.insert(.cancel(owned), at: 0)
@@ -302,6 +326,10 @@ public struct NotchState: Hashable, Sendable {
             return [.schedule(.hoverDwell, after: NotchTiming.hoverDwell)]
         case (.compact, .clicked):
             open(restingActivity?.feature ?? lastTab)
+        case (.transient(let activity), .pointerEntered) where activity.notification != nil:
+            return [.schedule(.activityEnd, after: NotchTiming.notificationHoverCheck)]
+        case (.transient(let activity), .pointerExited) where activity.notification != nil:
+            return [.schedule(.activityEnd, after: activity.duration)]
         case (.transient(let activity), .pointerEntered) where !tabs.isEmpty:
             // Hovering a live activity opens the feature that raised it, or the last tab for a
             // system activity.
@@ -329,10 +357,23 @@ public struct NotchState: Hashable, Sendable {
             return [.cancel(.collapseGrace)]
 
         // Live activities show only while the notch is closed, and only for enabled features.
+        case (.transient(let current), .activity(let next)) where current.notification != nil && shows(next):
+            // Give the reader the whole five seconds, including when music advances underneath.
+            if next.notification != nil {
+                waitingNotifications.append(next)
+            }
+        case (_, .withdrawNotifications(let ids)):
+            waitingNotifications.removeAll { activity in activity.notification.map { ids.contains($0.id) } ?? false }
+            if let item = presentation.displayedNotification, ids.contains(item.id) { return advanceNotification() }
+        case (.transient(let activity), .deadline(.activityEnd)) where activity.notification != nil:
+            if pointerInside { return [.schedule(.activityEnd, after: NotchTiming.notificationHoverCheck)] }
+            return advanceNotification()
         case (.compact, .activity(let activity)) where shows(activity),
             (.transient, .activity(let activity)) where shows(activity):
             presentation = .transient(activity)
-            return [.schedule(.activityEnd, after: activity.duration)]
+            let delay =
+                activity.notification != nil && pointerInside ? NotchTiming.notificationHoverCheck : activity.duration
+            return [.schedule(.activityEnd, after: delay)]
         case (.transient, .deadline(.activityEnd)), (.transient, .dismiss):
             presentation = .compact
 
@@ -380,6 +421,17 @@ public struct NotchState: Hashable, Sendable {
             break
         }
         return []
+    }
+
+    private mutating func advanceNotification() -> [NotchEffect] {
+        guard !waitingNotifications.isEmpty else {
+            presentation = .compact
+            return []
+        }
+        let next = waitingNotifications.removeFirst()
+        presentation = .transient(next)
+        let delay = pointerInside ? NotchTiming.notificationHoverCheck : next.duration
+        return [.schedule(.activityEnd, after: delay)]
     }
 
     /// A feature's activity shows while its tab is enabled; a system activity always does.

@@ -24,8 +24,8 @@ jobs:
           brew install xcodegen
           xcodegen generate --spec project-compact-player.yml --quiet
 
-      - name: Run Performance tests
-        run: swift test --no-parallel --filter 'PerformanceSamplingTests|NotchPreferencesTests'
+      - name: Run Performance and notification tests
+        run: swift test --no-parallel --filter 'PerformanceSamplingTests|NotchPreferencesTests|NotchReducerTests|NotchEngineTests|NotificationBannerTextTests|NotificationsFeatureTests|ThemeTests'
 
       - name: Build the universal app
         run: |
