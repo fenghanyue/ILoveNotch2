@@ -121,14 +121,9 @@ struct NotchView: View {
             if resting?.mediaIsPlaying == nil { engine.send(inside ? .pointerEntered : .pointerExited) }
         }
         .gesture(
-            TapGesture().onEnded {
-                if let item = presentation.displayedNotification {
-                    content.openNotification(item)
-                } else {
-                    engine.send(.clicked)
-                }
-            },
-            including: resting?.mediaIsPlaying == nil && !open ? .all : .subviews
+            TapGesture().onEnded { engine.send(.clicked) },
+            including: resting?.mediaIsPlaying == nil && presentation.displayedNotification == nil && !open
+                ? .all : .subviews
         )
         .dropDestination(for: URL.self) { urls, _ in
             justDropped = true
@@ -740,11 +735,7 @@ struct NotchView: View {
     private func live(_ activity: Activity, ongoing: Bool = false) -> some View {
         Group {
             if let item = activity.notification {
-                ViewThatFits(in: .vertical) {
-                    notificationRow(item)
-                    ScrollView { notificationRow(item) }.id(item.id)
-                }
-                .padding(.top, metrics.notch?.height ?? 0)
+                notificationCard(item)
             } else if ongoing, metrics.notch != nil {
                 HStack(spacing: 0) {
                     // Nothing under the camera housing, where it couldn't be seen.
@@ -755,17 +746,44 @@ struct NotchView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .frame(height: metrics.housing.height)
+                .accessibilityElement(children: .combine)
             } else if let level = activity.level {
                 levelRow(activity, level: level)
+                    .accessibilityElement(children: .combine)
             } else {
                 label(activity)
                     .padding(.horizontal, NotchMetrics.rowPadding)
                     .frame(height: metrics.notch == nil ? metrics.housing.height : NotchMetrics.meterDepth)
                     .padding(.top, metrics.notch == nil ? 0 : metrics.housing.height)
+                    .accessibilityElement(children: .combine)
             }
         }
         .foregroundStyle(.themeInk)
-        .accessibilityElement(children: .combine)
+    }
+
+    private func notificationCard(_ item: NotchNotification) -> some View {
+        let topOffset = metrics.notch?.height ?? 0
+        return ZStack(alignment: .topTrailing) {
+            ViewThatFits(in: .vertical) {
+                notificationRow(item)
+                ScrollView { notificationRow(item) }.id(item.id)
+            }
+            .padding(.top, topOffset)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .contentShape(Rectangle())
+            .onTapGesture { content.openNotification(item) }
+
+            if engine.state.notificationHoverActive {
+                NotificationCloseButton { engine.send(.dismiss) }
+                    .padding(.top, topOffset + 4)
+                    .padding(.trailing, 6)
+                    .transition(.opacity)
+            }
+        }
+        .onContinuousHover { phase in
+            if case .active = phase { engine.notificationPointerMoved() }
+        }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: engine.state.notificationHoverActive)
     }
 
     private func notificationRow(_ item: NotchNotification) -> some View {
@@ -886,6 +904,32 @@ private struct CompactPlaybackButton: View {
             Capsule().frame(width: 3, height: raised ? 5 : 11)
         }
         .frame(height: 16)
+    }
+}
+
+/// Shown in the notification card's top-right corner during active hover to dismiss the popup and queue.
+private struct NotificationCloseButton: View {
+    let dismiss: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: dismiss) {
+            ThemeSymbol("xmark")
+                .themeFont(.body, size: 9, weight: .semibold)
+                .foregroundStyle(.themeInk.opacity(hovering ? 1 : 0.75))
+                .frame(width: 18, height: 18)
+                .background {
+                    ZStack {
+                        Circle().fill(.black.opacity(0.85))
+                        Circle().fill(.themeInk.opacity(hovering ? 0.24 : 0.14))
+                    }
+                }
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help("Dismiss")
+        .accessibilityLabel("Dismiss notification")
     }
 }
 

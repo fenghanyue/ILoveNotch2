@@ -99,26 +99,50 @@ struct NotchReducerTests {
             .show, .activity(Activity(notification: a)), .activity(Activity(notification: b)),
             .activity(Activity(notification: c)))
         let recheck = NotchEffect.schedule(.activityEnd, after: NotchTiming.notificationHoverCheck)
+        #expect(!state.notificationHoverActive)
         #expect(state.handle(.pointerEntered) == [recheck])
+        #expect(state.notificationHoverActive)
         #expect(state.handle(.deadline(.activityEnd)) == [recheck])
         #expect(state.presentation.displayedNotification?.id == a.id)
-        #expect(state.handle(.withdrawNotifications([a.id, b.id])) == [recheck])
+        #expect(state.handle(.withdrawNotifications([a.id, b.id])) == [.schedule(.activityEnd, after: .seconds(5))])
         #expect(state.presentation.displayedNotification?.id == c.id)
-        #expect(state.handle(.pointerExited) == [.schedule(.activityEnd, after: .seconds(5))])
+        #expect(!state.notificationHoverActive)
+        // Leaving when hover was never active on the current card leaves its 5-second timer alone.
+        #expect(state.handle(.pointerExited).isEmpty)
+        #expect(state.handle(.pointerEntered) == [recheck])
+        #expect(state.notificationHoverActive)
+        #expect(state.handle(.pointerExited) == [.schedule(.activityEnd, after: NotchTiming.notificationHoverExit)])
+        #expect(!state.notificationHoverActive)
         _ = state.handle(.deadline(.activityEnd))
         #expect(state.presentation == .compact)
+    }
+
+    @Test func expiringANotificationAdvancesWithoutKeepingHover() {
+        let first = NotchNotification(app: "Mail", title: "First", body: "")
+        let second = NotchNotification(app: "Mail", title: "Second", body: "")
+        var state = after(
+            .show, .activity(Activity(notification: first)), .activity(Activity(notification: second)), .pointerEntered)
+        #expect(state.notificationHoverActive)
+        #expect(state.handle(.expireNotification) == [.schedule(.activityEnd, after: .seconds(5))])
+        #expect(state.presentation.displayedNotification?.id == second.id)
+        #expect(!state.notificationHoverActive)
+        #expect(state.handle(.expireNotification) == [.cancel(.activityEnd)])
+        #expect(state.presentation == .compact)
+        #expect(!state.notificationHoverActive)
     }
 
     @Test func openingDisablingOrSuspendingTheInboxDiscardsPendingCards() {
         let first = Activity(notification: NotchNotification(app: "Mail", title: "Private subject", body: "Secret"))
         let next = Activity(notification: NotchNotification(app: "Mail", title: "Later", body: ""))
-        let pending = after(.show, .activity(first), .activity(next))
+        let pending = after(.show, .activity(first), .activity(next), .pointerEntered)
         var opened = pending
         _ = opened.handle(.clicked)
         #expect(opened.presentation == .expanded(tab: .notifications))
+        #expect(!opened.notificationHoverActive)
         for event in [NotchEvent.dismiss, .suspend(.screenLocked), .setTabs([.media])] {
             var state = pending
             _ = state.handle(event)
+            #expect(!state.notificationHoverActive)
             _ = state.handle(.resume(.screenLocked))
             _ = state.handle(.setTabs(FeatureID.allCases))
             _ = state.handle(.activity(first))
@@ -349,12 +373,14 @@ struct NotchReducerTests {
     @Test func randomEventStreamsKeepTheInvariants() throws {
         var rng = SplitMix64(state: 0x0A11_CE5E_ED00_0001)
         let reasons: [SuspendReason] = [.systemSleep, .displaySleep, .screenLocked]
+        let notification = Activity(notification: NotchNotification(app: "Mail", title: "Ping", body: "Hi"))
         let inputs: [NotchEvent] =
             [
                 .show, .hide, .pointerEntered, .pointerExited, .clicked, .clickedOutside, .dismiss, .togglePin,
                 .beginTextInput, .endTextInput, .dragEntered, .dragExited, .dropped, .activity(song),
-                .activity(drop), .activity(volume), .setTabs(FeatureID.allCases), .setTabs([.notes, .shelf]),
-                .setTabs([]), .setOngoing(meeting), .setOngoing(nil),
+                .activity(drop), .activity(volume), .activity(notification), .expireNotification,
+                .setTabs(FeatureID.allCases), .setTabs([.notes, .shelf]), .setTabs([]), .setOngoing(meeting),
+                .setOngoing(nil),
             ] + FeatureID.allCases.map(NotchEvent.selectTab) + reasons.map(NotchEvent.suspend)
             + reasons.map(NotchEvent.resume)
         var state = NotchState()
@@ -393,6 +419,9 @@ struct NotchReducerTests {
                 try #require(resting.feature.map(state.tabs.contains) ?? true, "\(event) rested a disabled feature")
             }
             if presentation == .hoverArmed { try #require(state.pointerInside) }
+            if presentation.displayedNotification == nil {
+                try #require(!state.notificationHoverActive, "\(event) left notification hover active")
+            }
             if presentation != .hidden {
                 try #require((presentation == .suspended) == !state.suspensions.isEmpty, "\(event) → \(presentation)")
             }
