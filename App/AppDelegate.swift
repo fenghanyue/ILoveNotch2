@@ -38,6 +38,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let shortcuts = ShortcutsFeature()
     private let timer = TimerFeature()
     private let network = NetworkFeature()
+    private let performance = PerformanceFeature()
     private let mirror = MirrorFeature()
     private let prompter = PrompterFeature()
     private let home = HomeFeature()
@@ -79,11 +80,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private var featureList: [any NotchFeature] {
         #if APP_STORE
-            [home, media, shelf, clipboard, calendar, tasks, notes, shortcuts, timer, network, mirror, prompter]
+            [
+                home, media, shelf, clipboard, calendar, tasks, notes, shortcuts, timer, network, mirror, prompter,
+                performance,
+            ]
         #else
             [
                 home, media, shelf, clipboard, calendar, tasks, notes, shortcuts, timer, network, mirror, prompter,
-                usage, agents, notifications,
+                usage, agents, performance, notifications,
             ]
         #endif
     }
@@ -124,6 +128,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .shortcuts: return AnyView(shortcuts.view)
         case .timer: return AnyView(timer.view)
         case .network: return AnyView(network.view)
+        case .performance: return AnyView(performance.view)
         case .mirror: return AnyView(mirror.view)
         case .prompter: return AnyView(prompter.view)
         case .notifications:
@@ -180,7 +185,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             #else
                 return section(notifications.settingsView)
             #endif
-        case .home, .timer, .mirror: return nil
+        case .home, .timer, .mirror, .performance: return nil
         case .usage:
             #if APP_STORE
                 return nil
