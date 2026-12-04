@@ -12,39 +12,38 @@ struct PerformanceView: View {
 
     var body: some View {
         GeometryReader { proxy in
-            let compact = proxy.size.height < 184 || proxy.size.width < 360
-            let ringSize: CGFloat = proxy.size.width >= 530 ? 58 : 44
-            VStack(spacing: compact ? 6 : 8) {
-                HStack(spacing: compact ? 5 : 8) {
+            let layout = PerformanceLayout(fitting: proxy.size, showsLimitedNote: showsLimitedNote)
+            VStack(spacing: layout.sectionSpacing) {
+                HStack(spacing: layout.cardSpacing) {
                     ForEach(PerformanceMetric.allCases) { item in
-                        meter(item, compact: compact, ringSize: ringSize)
+                        meter(item, layout: layout)
                     }
                 }
-                if compact {
-                    compactDetails
+                if layout.compact {
+                    compactDetails(layout: layout)
                 } else {
-                    VStack(spacing: 4) {
-                        HStack(spacing: 6) {
-                            Text("Top \(rankingMetric.title) processes")
-                                .themeFont(.body, size: 11, weight: .semibold)
-                            Spacer(minLength: 0)
-                            activityMonitor(compact: false)
-                        }
-                        rankings(compact: false)
-                    }
+                    processSection(layout: layout)
                 }
             }
+            .frame(width: proxy.size.width, height: proxy.size.height, alignment: .top)
         }
         .onAppear { feature.panelAppeared() }
         .onDisappear { feature.panelDisappeared() }
     }
 
+    private var showsLimitedNote: Bool {
+        if case .ready(let cpu, let memory, let limited) = feature.rankings, limited {
+            let rows = rankingMetric == .cpu ? cpu : memory
+            return rows.map { !$0.isEmpty } ?? false
+        }
+        return false
+    }
+
     @ViewBuilder
-    private func meter(_ item: PerformanceMetric, compact: Bool, ringSize: CGFloat) -> some View {
-        let selected = item == (compact && !showsRankings ? metric : rankingMetric)
-        let card = PerformanceCard(
-            metric: item, samples: feature.samples, compact: compact, selected: selected, ringSize: ringSize)
-        if item == .gpu && !compact {
+    private func meter(_ item: PerformanceMetric, layout: PerformanceLayout) -> some View {
+        let selected = item == (layout.compact && !showsRankings ? metric : rankingMetric)
+        let card = PerformanceCard(metric: item, samples: feature.samples, layout: layout, selected: selected)
+        if item == .gpu && !layout.compact {
             card
         } else {
             Button {
@@ -59,35 +58,49 @@ struct PerformanceView: View {
             }
             .buttonStyle(.plain)
             .accessibilityAddTraits(selected ? .isSelected : [])
-            .accessibilityHint(compact ? "Selects this metric" : "Shows its top processes")
+            .accessibilityHint(layout.compact ? "Selects this metric" : "Shows its top processes")
         }
     }
 
-    private var compactDetails: some View {
+    private func compactDetails(layout: PerformanceLayout) -> some View {
         HStack(spacing: 6) {
             HStack(spacing: 2) {
-                detailButton("Trend", showsRank: false)
-                detailButton("Top 3", showsRank: true)
+                detailButton("Trend", showsRank: false, height: layout.compactButtonHeight)
+                detailButton("Top 3", showsRank: true, height: layout.compactButtonHeight)
             }
             .padding(2)
             .themePlatter(0.07, in: RoundedRectangle(cornerRadius: 7))
             if showsRankings {
-                rankings(compact: true)
+                rankings(layout: layout)
             } else if feature.samples.last?.fraction(for: metric) != nil {
                 PerformanceTrend(metric: metric, samples: feature.samples, tint: metric.tint(in: theme))
-                    .frame(height: 22)
+                    .frame(height: layout.trendHeight)
                 Text("60s")
                     .themeFont(.numbers, size: 9)
                     .foregroundStyle(.themeSecondary)
             } else {
-                rankStatus(metric.readingStatus(sampleCount: feature.samples.count))
+                rankStatus(metric.readingStatus(sampleCount: feature.samples.count), size: layout.processTextSize)
             }
-            activityMonitor(compact: true)
+            activityMonitor(compact: true, layout: layout)
         }
-        .frame(height: 31)
+        .frame(height: layout.detailHeight)
     }
 
-    private func detailButton(_ title: String, showsRank: Bool) -> some View {
+    private func processSection(layout: PerformanceLayout) -> some View {
+        VStack(alignment: .leading, spacing: layout.processHeaderGap) {
+            HStack(spacing: 6) {
+                Text("Top \(rankingMetric.title) processes")
+                    .themeFont(.body, size: layout.processTitleSize, weight: .semibold)
+                Spacer(minLength: 0)
+                activityMonitor(compact: false, layout: layout)
+            }
+            .frame(height: layout.processHeaderHeight)
+            rankings(layout: layout)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private func detailButton(_ title: String, showsRank: Bool, height: CGFloat) -> some View {
         let selected = showsRankings == showsRank
         return Button(title) {
             showsRankings = showsRank
@@ -96,7 +109,7 @@ struct PerformanceView: View {
         .themeFont(.body, size: 10, weight: .semibold)
         .themeSelectionInk(selected)
         .padding(.horizontal, 5)
-        .frame(height: 19)
+        .frame(height: height)
         .background {
             if selected { SelectionMark(in: RoundedRectangle(cornerRadius: 5)) }
         }
@@ -104,47 +117,82 @@ struct PerformanceView: View {
     }
 
     @ViewBuilder
-    private func rankings(compact: Bool) -> some View {
+    private func rankings(layout: PerformanceLayout) -> some View {
         switch feature.rankings {
         case .collecting:
-            rankStatus("Sampling processes…")
+            rankStatus("Sampling processes…", size: layout.processTextSize)
         case .unavailable:
-            rankStatus("Process data unavailable")
+            rankStatus("Process data unavailable", size: layout.processTextSize)
         case .ready(let cpu, let memory, let limited):
             if let rows = rankingMetric == .cpu ? cpu : memory {
                 if rows.isEmpty {
-                    rankStatus(limited ? "No accessible processes" : "No active processes")
+                    rankStatus(
+                        limited ? "No accessible processes" : "No active processes", size: layout.processTextSize)
                 } else {
+                    let visible = Array(rows.prefix(layout.processLimit))
+                    let topValue = max(visible.first?.numericValue ?? 0, 0.0001)
+                    let tint = rankingMetric.tint(in: theme)
                     VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: compact ? 4 : 6) {
-                            ForEach(rows) { process in
-                                ProcessRank(process: process, compact: compact)
+                        switch layout.processStyle {
+                        case .compactStrip:
+                            HStack(spacing: 4) {
+                                ForEach(Array(visible.enumerated()), id: \.element.id) { index, process in
+                                    ProcessRank(
+                                        process: process, rank: index + 1,
+                                        ratio: processRatio(process, topValue: topValue), tint: tint, layout: layout)
+                                }
                             }
+                        case .horizontalRow:
+                            HStack(spacing: 6) {
+                                ForEach(Array(visible.enumerated()), id: \.element.id) { index, process in
+                                    ProcessRank(
+                                        process: process, rank: index + 1,
+                                        ratio: processRatio(process, topValue: topValue), tint: tint, layout: layout)
+                                }
+                            }
+                        case .verticalList:
+                            VStack(spacing: layout.processRowGap) {
+                                ForEach(Array(visible.enumerated()), id: \.element.id) { index, process in
+                                    ProcessRank(
+                                        process: process, rank: index + 1,
+                                        ratio: processRatio(process, topValue: topValue), tint: tint, layout: layout)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                         }
                         if limited {
                             Text("Accessible processes only")
                                 .themeFont(.body, size: 8.5)
                                 .foregroundStyle(.themeSecondary)
+                                .frame(height: 12, alignment: .leading)
                         }
                     }
+                    .frame(
+                        maxWidth: .infinity, maxHeight: layout.processStyle == .verticalList ? .infinity : nil,
+                        alignment: .topLeading
+                    )
                     .accessibilityElement(children: .contain)
                     .accessibilityLabel("Top \(rankingMetric.title) processes")
                 }
             } else {
-                rankStatus("Sampling CPU…")
+                rankStatus("Sampling CPU…", size: layout.processTextSize)
             }
         }
     }
 
-    private func rankStatus(_ title: String) -> some View {
+    private func processRatio(_ process: PerformanceProcess, topValue: Double) -> Double {
+        min(1, max(0.06, process.numericValue / topValue))
+    }
+
+    private func rankStatus(_ title: String, size: CGFloat) -> some View {
         Text(title)
-            .themeFont(.body, size: 10, weight: .medium)
+            .themeFont(.body, size: size, weight: .medium)
             .foregroundStyle(.themeSecondary)
             .lineLimit(1)
             .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func activityMonitor(compact: Bool) -> some View {
+    private func activityMonitor(compact: Bool, layout: PerformanceLayout) -> some View {
         Button {
             let workspace = NSWorkspace.shared
             let url = workspace.urlForApplication(withBundleIdentifier: "com.apple.ActivityMonitor")
@@ -154,7 +202,7 @@ struct PerformanceView: View {
                 if !compact { Text("Open Activity Monitor") }
                 ThemeSymbol("arrow.up.right")
             }
-            .themeFont(.body, size: 10, weight: .medium)
+            .themeFont(.body, size: max(9.5, layout.processTitleSize - 1), weight: .medium)
             .foregroundStyle(.themeSecondary)
             .frame(minWidth: 20, minHeight: 18)
             .contentShape(Rectangle())
@@ -168,9 +216,8 @@ struct PerformanceView: View {
 private struct PerformanceCard: View {
     let metric: PerformanceMetric
     let samples: [PerformanceSample]
-    let compact: Bool
+    let layout: PerformanceLayout
     let selected: Bool
-    let ringSize: CGFloat
     @Environment(\.theme) private var theme
 
     private var reading: PerformanceSample? { samples.last }
@@ -178,58 +225,64 @@ private struct PerformanceCard: View {
     private var tint: Color { metric.tint(in: theme) }
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: compact ? 10 : 13, style: .continuous)
-        VStack(alignment: .leading, spacing: compact ? 4 : 6) {
-            HStack(spacing: compact ? 3 : 5) {
-                if !compact || metric != .memory {
+        let shape = RoundedRectangle(cornerRadius: layout.cardRadius, style: .continuous)
+        VStack(alignment: .leading, spacing: layout.innerGap) {
+            HStack(spacing: layout.compact ? 3 : 5) {
+                if !layout.compact || metric != .memory || layout.showFullMemoryTitle {
                     ThemeSymbol(metric.symbol)
                         .foregroundStyle(tint)
                 }
-                Text(compact && metric == .memory ? "RAM" : metric.title)
+                Text(layout.compact && metric == .memory && !layout.showFullMemoryTitle ? "RAM" : metric.title)
                     .layoutPriority(1)
                 Spacer(minLength: 0)
-                if compact || metric == .memory {
+                if layout.compact || metric == .memory {
                     Text(value)
-                        .themeFont(.numbers, size: compact ? 10 : 11, weight: .semibold)
+                        .themeFont(.numbers, size: layout.valueSize, weight: .semibold)
                         .monospacedDigit()
                         .minimumScaleFactor(0.68)
                 }
             }
-            .themeFont(.body, size: compact ? 10 : 12, weight: .semibold)
+            .themeFont(.body, size: layout.titleSize, weight: .semibold)
             .lineLimit(1)
-            if compact {
+
+            if layout.compact {
+                Spacer(minLength: 0)
                 HStack(spacing: 4) {
-                    bar
-                    if metric == .memory, let pressure = reading?.memoryPressure, pressure != .normal {
+                    bar(height: layout.barHeight)
+                    if !layout.showCompactFooter, metric == .memory,
+                        let pressure = reading?.memoryPressure, pressure != .normal
+                    {
                         Text(pressure == .critical ? "Critical" : "High")
                             .themeFont(.body, size: 8.5, weight: .semibold)
                             .foregroundStyle(pressureColor(pressure))
                     }
                 }
-                .frame(height: 12)
+                .frame(height: max(10, layout.barHeight + 6))
+                if layout.showCompactFooter {
+                    Spacer(minLength: 0)
+                    footer
+                }
             } else {
-                HStack(spacing: 7) {
-                    ring
-                    VStack(spacing: 3) {
-                        PerformanceTrend(metric: metric, samples: samples, tint: tint)
-                            .frame(height: 45)
-                        HStack(spacing: 2) {
-                            Text("60s ago")
-                            Spacer(minLength: 0)
-                            Text("Now")
-                        }
-                        .themeFont(.body, size: 8.5)
-                        .foregroundStyle(.themeSecondary)
-                        .lineLimit(1)
+                if layout.stackedCardBody {
+                    VStack(spacing: 5) {
+                        ring
+                        trendBlock
                     }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    HStack(spacing: layout.ringTrendGap) {
+                        ring
+                        trendBlock
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
                 footer
             }
         }
-        .padding(.horizontal, compact ? 6 : 8)
-        .padding(.vertical, compact ? 5 : 8)
+        .padding(.horizontal, layout.cardPaddingX)
+        .padding(.vertical, layout.cardPaddingY)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .frame(height: compact ? 42 : 118)
+        .frame(height: layout.cardHeight)
         .background {
             if theme.controls == nil {
                 shape.fill(
@@ -251,7 +304,7 @@ private struct PerformanceCard: View {
         .accessibilityValue(description)
     }
 
-    private var bar: some View {
+    private func bar(height: CGFloat) -> some View {
         GeometryReader { proxy in
             ZStack(alignment: .leading) {
                 Capsule().fill(.themeInk.opacity(0.12))
@@ -265,23 +318,41 @@ private struct PerformanceCard: View {
                 }
             }
         }
-        .frame(height: 3)
+        .frame(height: height)
     }
 
     private var ring: some View {
         ZStack {
-            Circle().strokeBorder(.themeInk.opacity(0.12), lineWidth: 5)
+            Circle().strokeBorder(.themeInk.opacity(0.12), lineWidth: layout.ringLineWidth)
             if let fraction {
                 Circle().trim(from: 0, to: fraction)
-                    .stroke(tint, style: StrokeStyle(lineWidth: 5, lineCap: .round))
+                    .stroke(tint, style: StrokeStyle(lineWidth: layout.ringLineWidth, lineCap: .round))
                     .rotationEffect(.degrees(-90))
-                    .padding(2.5)
+                    .padding(layout.ringLineWidth / 2)
             }
             Text(percent(fraction))
-                .themeFont(.numbers, size: ringSize > 50 ? 15 : 12, weight: .bold, design: .rounded)
+                .themeFont(.numbers, size: layout.ringFontSize, weight: .bold, design: .rounded)
                 .monospacedDigit()
+                .minimumScaleFactor(0.72)
+                .lineLimit(1)
         }
-        .frame(width: ringSize, height: ringSize)
+        .frame(width: layout.ringSize, height: layout.ringSize)
+    }
+
+    private var trendBlock: some View {
+        VStack(spacing: 3) {
+            PerformanceTrend(metric: metric, samples: samples, tint: tint)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            HStack(spacing: 2) {
+                Text("60s ago")
+                Spacer(minLength: 0)
+                Text("Now")
+            }
+            .themeFont(.body, size: layout.axisSize)
+            .foregroundStyle(.themeSecondary)
+            .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private var footer: some View {
@@ -301,7 +372,7 @@ private struct PerformanceCard: View {
                 }
             }
         }
-        .themeFont(.body, size: 9, weight: .medium)
+        .themeFont(.body, size: layout.footerSize, weight: .medium)
         .foregroundStyle(.themeSecondary)
         .lineLimit(1)
         .minimumScaleFactor(0.7)
@@ -311,7 +382,7 @@ private struct PerformanceCard: View {
         guard metric == .memory else { return percent(fraction) }
         guard let used = reading?.memoryUsed, let total = reading?.memoryTotal else { return "—" }
         let usedGB = gigabytes(used)
-        return compact ? "\(usedGB) GB" : "\(usedGB) / \(gigabytes(total)) GB"
+        return layout.showFullMemoryTotal ? "\(usedGB) / \(gigabytes(total)) GB" : "\(usedGB) GB"
     }
 
     private var description: String {
@@ -394,27 +465,116 @@ private struct PerformanceTrend: View {
 
 private struct ProcessRank: View {
     let process: PerformanceProcess
-    let compact: Bool
+    let rank: Int
+    let ratio: Double
+    let tint: Color
+    let layout: PerformanceLayout
+    @Environment(\.theme) private var theme
 
     var body: some View {
-        let layout =
-            compact ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0)) : AnyLayout(HStackLayout(spacing: 3))
-        layout {
-            Text(process.name)
-                .foregroundStyle(.themeSecondary)
+        rowContent
+            .lineLimit(1)
+            .help("\(process.name) · \(value)")
+            .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder
+    private var rowContent: some View {
+        switch layout.processStyle {
+        case .compactStrip:
+            VStack(alignment: .leading, spacing: 0) {
+                Text(process.name)
+                    .foregroundStyle(.themeSecondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Text(value)
+                    .monospacedDigit()
+                    .fixedSize()
+            }
+            .themeFont(.body, size: 9, weight: .medium)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        case .horizontalRow:
+            let shape = RoundedRectangle(cornerRadius: layout.richHorizontalCards ? 7 : 6, style: .continuous)
+            if layout.richHorizontalCards {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 4) {
+                        Text(process.name)
+                            .foregroundStyle(.themeSecondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        Text(value)
+                            .themeFont(.numbers, size: layout.processTextSize, weight: .semibold)
+                            .monospacedDigit()
+                            .fixedSize()
+                    }
+                    GeometryReader { proxy in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(.themeInk.opacity(0.1))
+                            Capsule()
+                                .fill(
+                                    LinearGradient(
+                                        colors: [tint.opacity(0.55), tint], startPoint: .leading, endPoint: .trailing)
+                                )
+                                .frame(width: proxy.size.width * ratio)
+                        }
+                    }
+                    .frame(height: 3)
+                }
+                .themeFont(.body, size: layout.processTextSize, weight: .medium)
+                .padding(.horizontal, 7)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            Text(value)
-                .monospacedDigit()
-                .fixedSize()
+                .frame(height: layout.processRowHeight)
+                .themePlatter(0.065, in: shape)
+            } else {
+                HStack(spacing: 3) {
+                    Text(process.name)
+                        .foregroundStyle(.themeSecondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Text(value)
+                        .monospacedDigit()
+                        .fixedSize()
+                }
+                .themeFont(.body, size: layout.processTextSize, weight: .medium)
+                .padding(.horizontal, 6)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(height: layout.processRowHeight)
+                .themePlatter(0.065, in: shape)
+            }
+        case .verticalList:
+            let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
+            let fillOpacity = theme.appearance == .light ? 0.16 : 0.17
+            HStack(spacing: 8) {
+                Text("\(rank)")
+                    .themeFont(.numbers, size: max(9, layout.processTextSize - 1.5), weight: .medium)
+                    .foregroundStyle(.themeSecondary)
+                    .monospacedDigit()
+                    .frame(minWidth: 12, alignment: .leading)
+                Text(process.name)
+                    .foregroundStyle(.themeInk.opacity(0.9))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Text(value)
+                    .themeFont(.numbers, size: layout.processTextSize, weight: .semibold)
+                    .foregroundStyle(rank == 1 ? tint : theme.color(.ink))
+                    .monospacedDigit()
+                    .fixedSize()
+            }
+            .themeFont(.body, size: layout.processTextSize, weight: .medium)
+            .padding(.horizontal, 9)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(height: layout.processRowHeight)
+            .background {
+                GeometryReader { proxy in
+                    ZStack(alignment: .leading) {
+                        Color.clear
+                        LinearGradient(
+                            colors: [tint.opacity(fillOpacity), tint.opacity(0.04)],
+                            startPoint: .leading, endPoint: .trailing
+                        )
+                        .frame(width: proxy.size.width * ratio)
+                    }
+                }
+                .clipShape(shape)
+            }
+            .themePlatter(0.055, in: shape)
         }
-        .themeFont(.body, size: compact ? 9 : 10, weight: .medium)
-        .lineLimit(1)
-        .padding(.horizontal, compact ? 0 : 6)
-        .padding(.vertical, compact ? 0 : 4)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .themePlatter(compact ? 0 : 0.065, in: RoundedRectangle(cornerRadius: 6))
-        .help("\(process.name) · \(value)")
-        .accessibilityElement(children: .combine)
     }
 
     private var value: String {
@@ -425,8 +585,272 @@ private struct ProcessRank: View {
     }
 }
 
+/// Adaptive layout metrics for the Performance tab.
+///
+/// Scales metric cards, circular gauges, 60-second trend charts, typography, and the process
+/// ranking area from the available content box so every expanded notch size fills cleanly down to
+/// the bottom margin.
+struct PerformanceLayout: Equatable, Sendable {
+    enum ProcessStyle: Equatable, Sendable {
+        case compactStrip
+        case horizontalRow
+        case verticalList
+    }
+
+    let compact: Bool
+    let stackedCardBody: Bool
+    let processStyle: ProcessStyle
+    let richHorizontalCards: Bool
+    let processLimit: Int
+    let cardWidth: CGFloat
+    let cardHeight: CGFloat
+    let cardSpacing: CGFloat
+    let sectionSpacing: CGFloat
+    let cardPaddingX: CGFloat
+    let cardPaddingY: CGFloat
+    let cardRadius: CGFloat
+    let titleSize: CGFloat
+    let valueSize: CGFloat
+    let footerSize: CGFloat
+    let axisSize: CGFloat
+    let innerGap: CGFloat
+    let ringTrendGap: CGFloat
+    let ringSize: CGFloat
+    let ringLineWidth: CGFloat
+    let ringFontSize: CGFloat
+    let trendHeight: CGFloat
+    let showCompactFooter: Bool
+    let showFullMemoryTitle: Bool
+    let showFullMemoryTotal: Bool
+    let barHeight: CGFloat
+    let detailHeight: CGFloat
+    let compactButtonHeight: CGFloat
+    let processHeaderHeight: CGFloat
+    let processHeaderGap: CGFloat
+    let processRowHeight: CGFloat
+    let processRowGap: CGFloat
+    let processTitleSize: CGFloat
+    let processTextSize: CGFloat
+    let processSectionHeight: CGFloat
+    let limitedNoteHeight: CGFloat
+
+    /// Total vertical height consumed by the cards, section spacing, and detail or process area.
+    var contentHeight: CGFloat {
+        if compact {
+            return cardHeight + sectionSpacing + detailHeight
+        }
+        return cardHeight + sectionSpacing + processSectionHeight
+    }
+
+    init(fitting size: CGSize, showsLimitedNote: Bool = false) {
+        let width = max(280, size.width)
+        let height = max(76, size.height)
+        let regularMinHeight: CGFloat = showsLimitedNote ? 146 : 134
+        let compact = height < regularMinHeight
+        self.compact = compact
+
+        let widthProgress = Self.progress(width, from: 350, to: 656)
+        let heightProgress = Self.progress(height, from: 134, to: 382)
+        let scale = Self.progress(min(width / 396, height / 192), from: 0.85, to: 1.65)
+
+        if compact {
+            let compactProgress = Self.progress(height, from: 102, to: regularMinHeight - 1)
+            let cardSpacing = Self.lerp(5, 8, widthProgress).rounded()
+            let sectionSpacing = Self.lerp(6, 7, compactProgress).rounded()
+            let detailHeight = Self.lerp(33, 42, compactProgress).rounded()
+            let cardHeight = max(42, height - detailHeight - sectionSpacing)
+            let cardWidth = (width - cardSpacing * 2) / 3
+            let trendHeight = max(20, detailHeight - 10)
+
+            stackedCardBody = false
+            processStyle = .compactStrip
+            richHorizontalCards = false
+            processLimit = 3
+            self.cardWidth = cardWidth
+            self.cardHeight = cardHeight
+            self.cardSpacing = cardSpacing
+            self.sectionSpacing = sectionSpacing
+            cardPaddingX = cardWidth >= 165 ? 9 : 7
+            cardPaddingY = cardHeight >= 60 ? 7 : 5
+            cardRadius = 10
+            titleSize = cardWidth >= 170 ? 11.5 : 10.5
+            valueSize = cardWidth >= 170 ? 11.5 : 10.5
+            footerSize = 9
+            axisSize = 8.5
+            innerGap = 4
+            ringTrendGap = 6
+            ringSize = 0
+            ringLineWidth = 4
+            ringFontSize = 11
+            self.trendHeight = trendHeight
+            showCompactFooter = cardHeight >= 58
+            showFullMemoryTitle = cardWidth >= 148
+            showFullMemoryTotal = cardWidth >= 172
+            barHeight = cardHeight >= 60 ? 4.5 : 3.5
+            self.detailHeight = detailHeight
+            compactButtonHeight = min(24, max(19, detailHeight - 10))
+            processHeaderHeight = 0
+            processHeaderGap = 0
+            processRowHeight = detailHeight
+            processRowGap = 0
+            processTitleSize = 10
+            processTextSize = 9
+            processSectionHeight = detailHeight
+            limitedNoteHeight = 0
+            return
+        }
+
+        let cardSpacing = Self.lerp(6, 10, widthProgress).rounded()
+        let cardWidth = (width - cardSpacing * 2) / 3
+        let sectionSpacing = Self.lerp(6, 12, heightProgress).rounded()
+        let limitedReserve: CGFloat = showsLimitedNote ? 14 : 0
+        let processHeaderHeight = Self.lerp(15, 18, scale).rounded()
+        let processHeaderGap = Self.lerp(4, 8, heightProgress).rounded()
+
+        let isVerticalList = height >= 212
+        let processStyle: ProcessStyle
+        let richHorizontalCards: Bool
+        let processLimit: Int
+        let processRowHeight: CGFloat
+        let processRowGap: CGFloat
+        let cardHeight: CGFloat
+        let processSectionHeight: CGFloat
+
+        if !isVerticalList {
+            processStyle = .horizontalRow
+            processLimit = 3
+            richHorizontalCards = height >= 176
+            if richHorizontalCards {
+                processRowHeight = Self.lerp(34, 42, Self.progress(height, from: 176, to: 211)).rounded()
+            } else {
+                processRowHeight = Self.lerp(24, 28, Self.progress(height, from: 134, to: 175)).rounded()
+            }
+            processRowGap = 0
+            processSectionHeight = processHeaderHeight + processHeaderGap + processRowHeight + limitedReserve
+            cardHeight = max(82, height - sectionSpacing - processSectionHeight)
+        } else {
+            processStyle = .verticalList
+            richHorizontalCards = false
+            let narrowCard = cardWidth < 138
+            let tallProgress = Self.progress(height, from: 212, to: 414)
+            let minCardHeight: CGFloat = narrowCard ? 136 : 118
+            let maxCardHeight: CGFloat = narrowCard ? 186 : 184
+            let idealCardHeight = Self.lerp(minCardHeight, maxCardHeight, tallProgress).rounded()
+            let minListArea = processHeaderHeight + processHeaderGap + 3 * 19 + 2 * 3 + limitedReserve
+            let maxCardForList = max(104, height - sectionSpacing - minListArea)
+            cardHeight = Self.clamp(idealCardHeight, min: 104, max: maxCardForList)
+            processSectionHeight = height - sectionSpacing - cardHeight
+
+            let listInner = max(20, processSectionHeight - processHeaderHeight - processHeaderGap - limitedReserve)
+            processRowGap = 3
+            let minRowHeight = Self.lerp(19, 20.5, tallProgress)
+            let fittedRows = Int(((listInner + processRowGap) / (minRowHeight + processRowGap)).rounded(.down))
+            processLimit = min(PerformanceSampler.maxRankedProcesses, max(3, fittedRows))
+            let computedRow = (listInner - processRowGap * CGFloat(processLimit - 1)) / CGFloat(processLimit)
+            processRowHeight = min(28, max(16, computedRow))
+        }
+
+        let stackedCardBody = cardWidth < 138 && cardHeight >= 134
+        let cardPaddingX = Self.lerp(7, 11, widthProgress).rounded()
+        let cardPaddingY = Self.lerp(6, 10, heightProgress).rounded()
+        let cardRadius = Self.lerp(11, 14, scale).rounded()
+        let titleSize = Self.roundHalf(Self.lerp(11, 13.5, scale))
+        let valueSize = Self.roundHalf(Self.lerp(10, 12.5, scale))
+        let footerSize = Self.roundHalf(Self.lerp(8.5, 10.5, scale))
+        let axisSize = Self.roundHalf(Self.lerp(8, 9.5, scale))
+        let innerGap = Self.lerp(4, 7, heightProgress).rounded()
+        let ringTrendGap = Self.lerp(6, 10, Self.progress(cardWidth, from: 112, to: 212)).rounded()
+
+        let headerRowHeight = titleSize + 4
+        let footerRowHeight = footerSize + 3
+        let bodyHeight = max(32, cardHeight - cardPaddingY * 2 - headerRowHeight - footerRowHeight - innerGap * 2)
+        let innerWidth = max(64, cardWidth - cardPaddingX * 2)
+
+        let ringSize: CGFloat
+        let ringLineWidth: CGFloat
+        let ringFontSize: CGFloat
+        let trendHeight: CGFloat
+        if stackedCardBody {
+            let stackGap: CGFloat = 5
+            ringSize = Self.clamp(min(innerWidth * 0.56, (bodyHeight - stackGap) * 0.47), min: 38, max: 64).rounded()
+            ringLineWidth = ringSize >= 56 ? 5.5 : 4.5
+            ringFontSize = Self.roundHalf(Self.clamp(ringSize * 0.27, min: 11, max: 16.5))
+            trendHeight = max(22, (bodyHeight - ringSize - stackGap - (axisSize + 3)).rounded())
+        } else {
+            let maxRingByWidth = (innerWidth - ringTrendGap) * 0.43
+            let maxRingByHeight = bodyHeight - 2
+            ringSize = Self.clamp(min(maxRingByWidth, maxRingByHeight), min: 34, max: 78).rounded()
+            ringLineWidth = ringSize >= 64 ? 6 : ringSize >= 46 ? 5 : 4
+            ringFontSize = Self.roundHalf(Self.clamp(ringSize * 0.255, min: 10.5, max: 18.5))
+            trendHeight = max(24, (bodyHeight - (axisSize + 4)).rounded())
+        }
+
+        self.stackedCardBody = stackedCardBody
+        self.processStyle = processStyle
+        self.richHorizontalCards = richHorizontalCards
+        self.processLimit = processLimit
+        self.cardWidth = cardWidth
+        self.cardHeight = cardHeight
+        self.cardSpacing = cardSpacing
+        self.sectionSpacing = sectionSpacing
+        self.cardPaddingX = cardPaddingX
+        self.cardPaddingY = cardPaddingY
+        self.cardRadius = cardRadius
+        self.titleSize = titleSize
+        self.valueSize = valueSize
+        self.footerSize = footerSize
+        self.axisSize = axisSize
+        self.innerGap = innerGap
+        self.ringTrendGap = ringTrendGap
+        self.ringSize = ringSize
+        self.ringLineWidth = ringLineWidth
+        self.ringFontSize = ringFontSize
+        self.trendHeight = trendHeight
+        showCompactFooter = false
+        showFullMemoryTitle = true
+        showFullMemoryTotal = cardWidth >= 132
+        barHeight = 4
+        detailHeight = processSectionHeight
+        compactButtonHeight = 19
+        self.processHeaderHeight = processHeaderHeight
+        self.processHeaderGap = processHeaderGap
+        self.processRowHeight = processRowHeight
+        self.processRowGap = processRowGap
+        processTitleSize = Self.roundHalf(Self.lerp(10.5, 12.5, scale))
+        processTextSize = Self.roundHalf(Self.lerp(9.5, 11.5, scale))
+        self.processSectionHeight = processSectionHeight
+        limitedNoteHeight = limitedReserve
+    }
+
+    private static func clamp(_ value: CGFloat, min lower: CGFloat, max upper: CGFloat) -> CGFloat {
+        Swift.min(upper, Swift.max(lower, value))
+    }
+
+    private static func progress(_ value: CGFloat, from start: CGFloat, to end: CGFloat) -> CGFloat {
+        guard end > start else { return 0 }
+        return clamp((value - start) / (end - start), min: 0, max: 1)
+    }
+
+    private static func lerp(_ start: CGFloat, _ end: CGFloat, _ amount: CGFloat) -> CGFloat {
+        start + (end - start) * amount
+    }
+
+    private static func roundHalf(_ value: CGFloat) -> CGFloat {
+        (value * 2).rounded() / 2
+    }
+}
+
 private func percent(_ fraction: Double?) -> String {
     fraction.map { $0.formatted(.percent.precision(.fractionLength(0))) } ?? "—"
+}
+
+extension PerformanceProcess {
+    fileprivate var numericValue: Double {
+        switch value {
+        case .cpu(let fraction): fraction
+        case .memory(let bytes): Double(bytes)
+        }
+    }
 }
 
 extension PerformanceMetric {

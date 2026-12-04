@@ -5,6 +5,8 @@ import IOKit
 
 /// One sampling session, on a background executor shared by every display showing the tab.
 actor PerformanceSampler {
+    static let maxRankedProcesses = 8
+
     struct Reading: Sendable {
         let sample: PerformanceSample
         let rankings: PerformanceRankings?
@@ -144,14 +146,16 @@ actor PerformanceSampler {
         guard !current.isEmpty else { return .unavailable }
 
         let byCPU = cpu.sorted { $0.fraction == $1.fraction ? $0.pid < $1.pid : $0.fraction > $1.fraction }
-            .prefix(3).map { PerformanceProcess(id: $0.pid, name: processName($0.pid), value: .cpu($0.fraction)) }
+            .prefix(Self.maxRankedProcesses).map {
+                PerformanceProcess(id: $0.pid, name: processName($0.pid), value: .cpu($0.fraction))
+            }
         let byMemory = current.filter { $0.value.memoryBytes > 0 }
             .sorted { a, b in
                 let first = a.value.memoryBytes
                 let second = b.value.memoryBytes
                 return first == second ? a.key < b.key : first > second
             }
-            .prefix(3).map {
+            .prefix(Self.maxRankedProcesses).map {
                 PerformanceProcess(id: $0.key, name: processName($0.key), value: .memory($0.value.memoryBytes))
             }
         return .ready(cpu: hasBaseline ? byCPU : nil, memory: byMemory, limited: limited)
