@@ -172,6 +172,48 @@ struct NotchMetricsTests {
         }
     }
 
+    @Test(arguments: displays)
+    func levelPopupsKeepThePlayerWidthWhileCompactMediaRests(metrics: NotchMetrics) {
+        let battery = Activity(
+            feature: nil, symbol: "battery.100percent.bolt", title: "80%", level: 0.8, duration: .seconds(3))
+        for playing in [true, false] {
+            var state = NotchState()
+            var track = song
+            track.mediaIsPlaying = playing
+            _ = state.handle(.show)
+            _ = state.handle(.setOngoing(track))
+            let resting = metrics.size(for: state)
+            for activity in [volume, battery] {
+                _ = state.handle(.activity(activity))
+                let popup = metrics.size(for: state, bannerWidth: 360)
+                #expect(popup.width == metrics.playerWidth && metrics.offset(for: state) == 0)
+                #expect(popup.height == resting.height + (metrics.notch == nil ? 0 : NotchMetrics.meterDepth))
+                _ = state.handle(.deadline(.activityEnd))
+                #expect(metrics.size(for: state) == resting)
+            }
+        }
+    }
+
+    @Test(arguments: displays)
+    func levelPopupsKeepTheNotchsWidthWithoutCompactMedia(metrics: NotchMetrics) {
+        let narrow = metrics.size(for: .transient(volume))
+        var disabledMedia = NotchState()
+        var track = song
+        track.mediaIsPlaying = true
+        _ = disabledMedia.handle(.show)
+        _ = disabledMedia.handle(.setTabs([.notes]))
+        _ = disabledMedia.handle(.setOngoing(track))
+        _ = disabledMedia.handle(.activity(volume))
+        #expect(metrics.size(for: disabledMedia) == narrow)
+
+        var ongoingTab = NotchState()
+        let agent = Activity(feature: .agents, symbol: "hand.raised.fill", title: "2 waiting", duration: .zero)
+        _ = ongoingTab.handle(.show)
+        _ = ongoingTab.handle(.setOngoing(agent))
+        _ = ongoingTab.handle(.activity(volume))
+        #expect(metrics.size(for: ongoingTab) == narrow)
+    }
+
     @Test(arguments: ["2 waiting", "OpenNotch", "Awake"])
     func anOngoingActivitysWordsFitUncut(title: String) {
         let activity = Activity(feature: nil, symbol: "hand.raised.fill", title: title, duration: .zero)
