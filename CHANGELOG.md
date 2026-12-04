@@ -15,6 +15,7 @@ as they land, written for the people who use the app
 
 - The Agents tab tracks activity from the Antigravity app, IDE, and CLI after you connect it.
 - Calendar settings now include a Chinese guide to generating a Feishu CalDAV account and adding it to your Mac to see Feishu events in the notch.
+- The Performance tab shows CPU, memory, and GPU usage trends, with a list of the top CPU and memory consumers.
 
 ### Fixed
 

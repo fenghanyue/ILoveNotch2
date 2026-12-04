@@ -153,6 +153,7 @@ extension SettingsSelection.Page {
             case .shortcuts: (feature.symbol, .indigo)
             case .timer: (feature.symbol, .orange)
             case .network: ("arrow.up.arrow.down", .blue)
+            case .performance: (feature.symbol, .teal)
             case .mirror: (feature.symbol, .green)
             case .prompter: (feature.symbol, .cyan)
             case .home: (feature.symbol, .indigo)
@@ -183,6 +184,7 @@ extension SettingsSelection.Page {
             case .shortcuts: "The shortcuts you make in the Shortcuts app, a click away."
             case .timer: "Timers, a stopwatch with laps, and Keep Awake."
             case .network: "Your download and upload speed, and how much you've used."
+            case .performance: "CPU, memory, and GPU use while this tab is open."
             case .mirror: "Your camera, on only while its tab is open."
             case .prompter: "A script under the camera that follows your voice or scrolls on its own."
             case .home: "Music, today, and your script at a glance, as cards that open their tabs."
