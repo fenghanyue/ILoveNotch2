@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 import AppKit
+import CoreText
 import NotchCore
 import NotchTheme
 
@@ -132,17 +133,43 @@ struct NotchMetrics: Equatable {
         }
     }
 
-    /// One row for a short message; wrap the actual sender and preview together under the camera.
+    /// One row for a short message; wrap the actual sender and preview together under the camera,
+    /// up to `NotificationLabel.compactLineLimit` lines.
     private func notificationSize(text: String, width: CGFloat, theme: Theme) -> CGSize {
         let textWidth = max(
             1, width - 2 * Self.rowPadding - NotificationLabel.compactIconSize - NotificationLabel.compactSpacing)
         let font = theme.nsFont(.body, size: NotificationLabel.stripFontSize, weight: .medium)
-        let bounds = (text as NSString).boundingRect(
-            with: CGSize(width: textWidth, height: .greatestFiniteMagnitude),
+        let visible = Self.clampedText(text, width: textWidth, font: font, limit: NotificationLabel.compactLineLimit)
+        let bounds = (visible as NSString).boundingRect(
+            with: CGSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude),
             options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: [.font: font])
         let row = max(Self.meterDepth, 10 + max(NotificationLabel.compactIconSize, ceil(bounds.height)))
         let height = (notch?.height ?? 0) + row
         return CGSize(width: width, height: min(height, max(Self.meterDepth, screen.height - topInset - 16)))
+    }
+
+    /// Keeps at most `limit` wrapped lines so the measured banner height matches SwiftUI's line limit.
+    private static func clampedText(_ text: String, width: CGFloat, font: NSFont, limit: Int) -> String {
+        guard !text.isEmpty, limit > 0 else { return "" }
+        let nsText = text as NSString
+        let total = nsText.length
+        let attributed = NSAttributedString(string: text, attributes: [.font: font])
+        let typesetter = CTTypesetterCreateWithAttributedString(attributed as CFAttributedString)
+        var lines: [String] = []
+        lines.reserveCapacity(limit)
+        var offset = 0
+        var endedWithNewline = false
+        while offset < total, lines.count < limit {
+            let count = CTTypesetterSuggestLineBreak(typesetter, offset, Double(width))
+            guard count > 0 else { break }
+            var line = nsText.substring(with: NSRange(location: offset, length: count))
+            endedWithNewline = line.last?.isNewline == true
+            if endedWithNewline { line.removeLast() }
+            lines.append(line)
+            offset += count
+        }
+        if offset == total, endedWithNewline, lines.count < limit { lines.append("") }
+        return lines.joined(separator: "\n")
     }
 
     /// The notch as `state` draws it: like `size(for:)`, but a resting notch with an ongoing activity
