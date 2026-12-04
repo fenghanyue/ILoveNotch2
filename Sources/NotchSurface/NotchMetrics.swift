@@ -180,7 +180,11 @@ struct NotchMetrics: Equatable {
         bannerWidth chosen: Int? = nil, theme: Theme = Themes.black
     ) -> CGSize {
         guard let resting = state.restingActivity else {
-            return size(for: state.presentation, expanded: expanded, bannerWidth: chosen, theme: theme)
+            let result = size(for: state.presentation, expanded: expanded, bannerWidth: chosen, theme: theme)
+            if Self.keepsPlayerWidth(for: state) {
+                return CGSize(width: playerWidth, height: result.height)
+            }
+            return result
         }
         if resting.mediaIsPlaying != nil {
             return CGSize(width: playerWidth, height: housing.height)
@@ -191,6 +195,14 @@ struct NotchMetrics: Equatable {
             ? min(max(housing.width, Self.rowWidth(for: resting)), housing.width + Self.activityWing * 2)
             : housing.width + Self.tab(for: resting)
         return CGSize(width: width + growth.width, height: housing.height + growth.height)
+    }
+
+    /// Level popups (volume, battery) keep the compact player's width while it rests in the closed notch.
+    private static func keepsPlayerWidth(for state: NotchState) -> Bool {
+        guard case .transient(let activity) = state.presentation else { return false }
+        guard activity.notification == nil, activity.level != nil else { return false }
+        guard let ongoing = state.ongoing, ongoing.mediaIsPlaying != nil else { return false }
+        return ongoing.feature.map(state.tabs.contains) ?? true
     }
 
     /// How far the shape sits right of center: half an ongoing activity's tab, so the tab reaches out
