@@ -141,7 +141,7 @@ struct NotchMetrics: Equatable {
         let font = theme.nsFont(.body, size: NotificationLabel.stripFontSize, weight: .medium)
         let visible = Self.clampedText(text, width: textWidth, font: font, limit: NotificationLabel.compactLineLimit)
         let bounds = (visible as NSString).boundingRect(
-            with: CGSize(width: .greatestFiniteMagnitude, height: .greatestFiniteMagnitude),
+            with: CGSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude),
             options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: [.font: font])
         let row = max(Self.meterDepth, 10 + max(NotificationLabel.compactIconSize, ceil(bounds.height)))
         let height = (notch?.height ?? 0) + row
