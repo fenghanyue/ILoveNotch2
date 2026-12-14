@@ -97,6 +97,14 @@ public final class NotchPreferences {
         didSet { defaults.set(drawerOnly.map(\.rawValue).sorted(), forKey: Key.drawerOnly) }
     }
 
+    /// The tab that was open when the notch last closed, restored across launches and display rebuilds.
+    public var lastTab: FeatureID? {
+        didSet {
+            guard lastTab != oldValue else { return }
+            defaults.set(lastTab?.rawValue, forKey: Key.lastTab)
+        }
+    }
+
     /// Show a notch on every display, not just the built-in (or main) one.
     public var showOnAllDisplays: Bool {
         didSet { defaults.set(showOnAllDisplays, forKey: Key.showOnAllDisplays) }
@@ -268,6 +276,8 @@ public final class NotchPreferences {
             .filter { available.contains($0) && placed.insert($0).inserted }
         tabOrder = stored + available.filter { !placed.contains($0) }
         drawerOnly = features(Key.drawerOnly)
+        let storedLastTab = defaults.string(forKey: Key.lastTab).flatMap(FeatureID.init(rawValue:))
+        lastTab = storedLastTab.flatMap { available.contains($0) ? $0 : nil }
         showOnAllDisplays = defaults.bool(forKey: Key.showOnAllDisplays)
         pillDisplays = Set(defaults.stringArray(forKey: Key.pillDisplays) ?? [])
         animationStyle = defaults.string(forKey: Key.animationStyle).flatMap(NotchAnimationStyle.init) ?? .spring
@@ -323,6 +333,12 @@ public final class NotchPreferences {
     /// The tab row: enabled features not kept in the drawer only.
     public var rowTabs: [FeatureID] { tabs.filter { !drawerOnly.contains($0) } }
 
+    /// The tab to open next: `lastTab` while it's enabled, or the first enabled tab.
+    public var openingTab: FeatureID? {
+        if let lastTab, tabs.contains(lastTab) { return lastTab }
+        return tabs.first
+    }
+
     /// Takes a feature off the tab row and keeps it, still on, in the drawer.
     public func moveToDrawer(_ feature: FeatureID) {
         drawerOnly.insert(feature)
@@ -358,6 +374,7 @@ public final class NotchPreferences {
         disabledFeatures = Self.offByDefault
         tabOrder = available
         drawerOnly = []
+        lastTab = nil
         showOnAllDisplays = false
         pillDisplays = []
         animationStyle = .spring
@@ -380,6 +397,7 @@ public final class NotchPreferences {
         static let disabledFeatures = "disabledFeatures"
         static let tabOrder = "tabOrder"
         static let drawerOnly = "drawerOnly"
+        static let lastTab = "lastTab"
         static let seenFeatures = "seenFeatures"
         static let showOnAllDisplays = "showOnAllDisplays"
         static let pillDisplays = "pillDisplays"

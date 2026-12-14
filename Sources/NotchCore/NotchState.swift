@@ -66,8 +66,8 @@ public enum FeatureID: String, CaseIterable, Hashable, Sendable {
 /// A live activity shown on the compact notch: one-shot, such as a track change, a file drop, or
 /// the volume changing, or ongoing, such as a meeting about to start, until its feature clears it.
 public struct Activity: Hashable, Sendable, CustomDebugStringConvertible {
-    /// The tab that raised it, which opens when it's hovered or clicked. Nil for a system activity,
-    /// such as volume or battery, that belongs to no tab and shows whatever tabs are enabled.
+    /// The tab that raised it, which opens when a one-shot activity is hovered or clicked. Nil for a
+    /// system activity, such as volume or battery, that belongs to no tab and shows whatever tabs are enabled.
     public var feature: FeatureID?
     /// SF Symbol shown just before the title.
     public var symbol: String
@@ -200,6 +200,8 @@ public enum NotchEvent: Hashable, Sendable {
     case setOngoing(Activity?)
     /// The enabled features changed, in tab order.
     case setTabs([FeatureID])
+    /// Sets the tab the next expansion opens while the notch is closed.
+    case setLastTab(FeatureID)
     case suspend(SuspendReason)
     case resume(SuspendReason)
     /// A deadline requested by an earlier `NotchEffect.schedule` fired.
@@ -252,6 +254,8 @@ public struct NotchState: Hashable, Sendable {
     /// Shown by the resting notch instead of hiding behind the camera housing, while its feature
     /// is enabled. One-shot activities show over it.
     public private(set) var ongoing: Activity?
+    /// A live activity's tab while hovering it on the way to opening, so a quick pass keeps `lastTab`.
+    private var armedTab: FeatureID?
     private var waitingNotifications: [Activity] = []
 
     public init() {}
@@ -279,6 +283,9 @@ public struct NotchState: Hashable, Sendable {
         if presentation.displayedNotification == nil {
             notificationHoverActive = false
         }
+        if presentation != .hoverArmed {
+            armedTab = nil
+        }
         // Leaving a state cancels the deadline it owned, so at most one deadline is ever pending.
         if let owned = before.deadline, owned != presentation.deadline, event != .deadline(owned) {
             effects.insert(.cancel(owned), at: 0)
@@ -293,6 +300,7 @@ public struct NotchState: Hashable, Sendable {
         case (_, .setTabs(let enabled)):
             tabs = enabled
             if !tabs.contains(lastTab), let first = tabs.first { lastTab = first }
+            if let armed = armedTab, !tabs.contains(armed) { armedTab = nil }
             switch presentation {
             case .expanded(let tab), .pinned(let tab), .focused(let tab, _):
                 guard !tabs.contains(tab) else { break }
@@ -308,6 +316,8 @@ public struct NotchState: Hashable, Sendable {
             default:
                 break
             }
+        case (_, .setLastTab(let tab)):
+            if presentation.openTab == nil, tabs.contains(tab) { lastTab = tab }
         case (_, .setOngoing(let activity)):
             ongoing = activity
 
@@ -331,14 +341,13 @@ public struct NotchState: Hashable, Sendable {
         case (.suspended, _):
             break
 
-        // Opening; with no tabs enabled there is nothing to open, so hovering doesn't arm. Like a
-        // live activity, an ongoing one opens the feature that shows it.
+        // Opening; with no tabs enabled there is nothing to open, so hovering doesn't arm. Expanding
+        // from rest reopens the last open tab, even while an ongoing activity is showing.
         case (.compact, .pointerEntered) where !tabs.isEmpty:
-            lastTab = restingActivity?.feature ?? lastTab
             presentation = .hoverArmed
             return [.schedule(.hoverDwell, after: NotchTiming.hoverDwell)]
         case (.compact, .clicked):
-            open(restingActivity?.feature ?? lastTab)
+            open(lastTab)
         case (.transient(let activity), .pointerEntered) where activity.notification != nil:
             notificationHoverActive = true
             return [.schedule(.activityEnd, after: NotchTiming.notificationHoverCheck)]
@@ -349,11 +358,11 @@ public struct NotchState: Hashable, Sendable {
         case (.transient(let activity), .pointerEntered) where !tabs.isEmpty:
             // Hovering a live activity opens the feature that raised it, or the last tab for a
             // system activity.
-            lastTab = activity.feature ?? lastTab
+            armedTab = activity.feature
             presentation = .hoverArmed
             return [.schedule(.hoverDwell, after: NotchTiming.hoverDwell)]
         case (.hoverArmed, .clicked), (.hoverArmed, .deadline(.hoverDwell)):
-            open(lastTab)
+            open(armedTab ?? lastTab)
         case (.transient(let activity), .clicked):
             open(activity.feature ?? lastTab)
         case (.hoverArmed, .pointerExited), (.hoverArmed, .dragExited), (.hoverArmed, .dismiss):

@@ -51,6 +51,32 @@ struct NotchPreferencesTests {
         #expect(!second.showsBattery)
     }
 
+    @Test func theLastTabPersistsFallsBackWhenDisabledAndResets() {
+        let first = NotchPreferences(defaults: defaults)
+        #expect(first.lastTab == nil && first.openingTab == .media)
+        first.place(.timer, at: 0)
+        #expect(first.openingTab == .timer)
+        first.lastTab = .notes
+        first.moveToDrawer(.notes)
+
+        let restored = NotchPreferences(defaults: defaults)
+        #expect(restored.lastTab == .notes && restored.openingTab == .notes)
+        restored.setEnabled(.notes, false)
+        #expect(restored.openingTab == .timer)
+        restored.setEnabled(.notes, true)
+        #expect(restored.openingTab == .notes)
+
+        defaults.set("usage", forKey: "lastTab")
+        #expect(NotchPreferences(defaults: defaults, unavailable: [.usage]).lastTab == nil)
+        defaults.set("a-feature-from-the-future", forKey: "lastTab")
+        #expect(NotchPreferences(defaults: defaults).lastTab == nil)
+
+        restored.lastTab = .tasks
+        restored.reset()
+        #expect(restored.lastTab == nil && NotchPreferences(defaults: defaults).lastTab == nil)
+        #expect(restored.openingTab == .media)
+    }
+
     @Test func aFeatureThatStartsOffDoesSoOnceThenFollowsTheUser() {
         // An update from before the mirror existed: some choices stored, the mirror never seen.
         defaults.set(["notes"], forKey: "disabledFeatures")

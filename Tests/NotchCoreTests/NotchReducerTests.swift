@@ -229,6 +229,10 @@ struct NotchReducerTests {
 
     @Test func theLastTabIsRemembered() {
         #expect(after(.show, .clicked, .selectTab(.notes), .dismiss, .clicked).presentation == .expanded(tab: .notes))
+        #expect(after(.setLastTab(.tasks), .show, .clicked).presentation == .expanded(tab: .tasks))
+        #expect(after(.show, .setTabs([.notes]), .setLastTab(.tasks), .clicked).presentation == .expanded(tab: .notes))
+        let open = after(.show, .selectTab(.notes), .setLastTab(.tasks))
+        #expect(open.presentation == .expanded(tab: .notes) && open.lastTab == .notes)
     }
 
     @Test func anActivityShowsUntilItsDeadline() {
@@ -252,6 +256,8 @@ struct NotchReducerTests {
         _ = state.handle(.deadline(.hoverDwell))
         #expect(state.presentation == .expanded(tab: .shelf))
         #expect(after(.show, .activity(drop), .clicked).presentation == .expanded(tab: .shelf))
+        let passed = after(.show, .selectTab(.notes), .dismiss, .activity(drop), .pointerEntered, .pointerExited)
+        #expect(passed.presentation == .compact && passed.lastTab == .notes)
     }
 
     @Test func aSystemActivityShowsWhateverTabsAreEnabledAndOpensTheLastTab() {
@@ -277,15 +283,20 @@ struct NotchReducerTests {
         #expect(after(.setOngoing(meeting), .show).restingActivity == meeting, "it waits while the notch is hidden")
     }
 
-    @Test func hoveringOrClickingAnOngoingActivityOpensItsFeature() {
-        var hovered = after(.show, .setOngoing(meeting))
-        _ = hovered.handle(.pointerEntered)
-        #expect(hovered.restingActivity == meeting, "hovered, it stays in view, so the pointer stays on it")
-        _ = hovered.handle(.deadline(.hoverDwell))
-        #expect(hovered.presentation == .expanded(tab: .calendar))
-        #expect(after(.show, .setOngoing(meeting), .clicked).presentation == .expanded(tab: .calendar))
-        let closed = after(.show, .setOngoing(meeting), .clicked, .dismiss)
-        #expect(closed.restingActivity == meeting, "and it's back when the notch closes")
+    @Test func hoveringOrClickingAnOngoingActivityReopensTheLastTab() {
+        var playing = song
+        playing.mediaIsPlaying = true
+        for ongoing in [meeting, playing] {
+            var hovered = after(.show, .selectTab(.notes), .dismiss, .setOngoing(ongoing))
+            _ = hovered.handle(.pointerEntered)
+            #expect(hovered.restingActivity == ongoing, "hovered, it stays in view, so the pointer stays on it")
+            _ = hovered.handle(.deadline(.hoverDwell))
+            #expect(hovered.presentation == .expanded(tab: .notes))
+            let clicked = after(.show, .selectTab(.notes), .dismiss, .setOngoing(ongoing), .clicked)
+            #expect(clicked.presentation == .expanded(tab: .notes))
+            let closed = after(.show, .selectTab(.notes), .dismiss, .setOngoing(ongoing), .clicked, .dismiss)
+            #expect(closed.restingActivity == ongoing, "and it's back when the notch closes")
+        }
     }
 
     @Test func oneShotActivitiesShowOverAnOngoingOne() {
@@ -381,8 +392,8 @@ struct NotchReducerTests {
                 .activity(drop), .activity(volume), .activity(notification), .expireNotification,
                 .setTabs(FeatureID.allCases), .setTabs([.notes, .shelf]), .setTabs([]), .setOngoing(meeting),
                 .setOngoing(nil),
-            ] + FeatureID.allCases.map(NotchEvent.selectTab) + reasons.map(NotchEvent.suspend)
-            + reasons.map(NotchEvent.resume)
+            ] + FeatureID.allCases.map(NotchEvent.selectTab) + FeatureID.allCases.map(NotchEvent.setLastTab)
+            + reasons.map(NotchEvent.suspend) + reasons.map(NotchEvent.resume)
         var state = NotchState()
         var pending: Set<Deadline> = []
         var visited: Set<Substring> = []
