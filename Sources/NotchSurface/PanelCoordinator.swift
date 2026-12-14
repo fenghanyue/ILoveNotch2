@@ -35,11 +35,13 @@ public final class PanelCoordinator {
         observeContinuously { [weak self] in
             guard let self else { return }
             let tabs = preferences.tabs
+            let openingTab = preferences.openingTab
             if preferences.showOnAllDisplays != showingAllDisplays || preferences.pillDisplays != builtPills {
                 showingAllDisplays = preferences.showOnAllDisplays
                 rebuild()
             }
             broadcast(.setTabs(tabs))
+            if let openingTab { broadcast(.setLastTab(openingTab)) }
             broadcast(.setOngoing(shownOngoing))
             onPresentationsChange?(presentations)
         }
@@ -182,12 +184,20 @@ public final class PanelCoordinator {
             let standIn = pill ? nil : NotchMetrics.standIn(on: screen, among: all)
             let controller = NotchController(
                 screen: screen, content: content, preferences: preferences, standIn: standIn)
-            controller.onPresentationChange = { [weak self] in
+            controller.onPresentationChange = { [weak self, weak controller] old, new in
                 guard let self else { return }
+                if let tab = new.openTab {
+                    rememberLastTab(tab, from: controller)
+                } else if let closedTab = old.openTab, preferences.isEnabled(closedTab) {
+                    rememberLastTab(closedTab, from: controller)
+                }
                 onPresentationsChange?(presentations)
             }
             controller.hidesFromCapture = hidesFromCapture
             controller.engine.send(.setTabs(preferences.tabs))
+            if let openingTab = preferences.openingTab {
+                controller.engine.send(.setLastTab(openingTab))
+            }
             controller.engine.send(.setOngoing(shownOngoing))
             for reason in suspensions { controller.engine.send(.suspend(reason)) }
             controller.engine.send(.show)
@@ -196,6 +206,15 @@ public final class PanelCoordinator {
         Log.surface.info("Showing \(self.controllers.count) notch(es)")
         hideUnderFullScreen()
         onPresentationsChange?(presentations)
+    }
+
+    private func rememberLastTab(_ tab: FeatureID, from source: NotchController?) {
+        if preferences.lastTab != tab {
+            preferences.lastTab = tab
+        }
+        for controller in controllers where controller !== source {
+            controller.engine.send(.setLastTab(tab))
+        }
     }
 
     private func suspend(_ reason: SuspendReason, _ suspended: Bool) {

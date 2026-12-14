@@ -11,7 +11,7 @@ final class NotchController {
     let engine = NotchEngine()
     let displayID: CGDirectDisplayID
     /// Called after every presentation change.
-    var onPresentationChange: (() -> Void)?
+    var onPresentationChange: ((_ old: NotchPresentationState, _ new: NotchPresentationState) -> Void)?
     /// The display's frame in global coordinates.
     var screenFrame: CGRect { metrics.screen }
 
@@ -79,6 +79,7 @@ final class NotchController {
 
     /// Tears the notch down. Call before dropping the controller.
     func close() {
+        onPresentationChange = nil
         stopClickAway()
         if let scrollMonitor { NSEvent.removeMonitor(scrollMonitor) }
         keyObservers.forEach(NotificationCenter.default.removeObserver)
@@ -96,7 +97,7 @@ final class NotchController {
             open ? startClickAway() : stopClickAway()
         }
         if !open, panel.isKeyWindow { handBackKeyboard() }
-        onPresentationChange?()
+        onPresentationChange?(old, new)
     }
 
     /// The notch closed while it still had the keyboard (Escape, or collapsing mid-typing): give
